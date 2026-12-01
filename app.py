@@ -7275,6 +7275,80 @@ def annual_body_cells(r):
     return cells + f"<td class='gl'>{annual_cell(r['c'][0], r['m'], True)}</td>" + annual_diff_html(r["diff"])
 
 
+# 年間の当直回数の棒グラフ：1か月あたりの回数（種類はボタンで切り替え）。（種類の名前, 回数のリストの何番目か）
+ANNUAL_BAR_KINDS = [("合計", 0), ("病棟", 4), ("外来", 5), ("宿直", 1), ("日直", 2), ("平日", 6), ("休日", 3)]
+ANNUAL_BAR_CSS = (
+    "<style>.anb{position:relative;width:fit-content;max-width:100%;max-height:440px;overflow:auto;border:1px solid rgba(128,144,160,.35);"
+    "border-radius:8px;padding:6px 14px 8px 8px;margin:4px 0 6px;font-size:.8rem}"
+    ".anb-row{display:flex;align-items:center;height:24px;border-radius:4px}.anb-row:hover{background:#fff3e0}"
+    ".anb-n{width:6.5em;padding-left:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#31333f}"
+    ".anb-plot{position:relative;flex:none}.anb-bar{height:16px;background:#4a73b5;border-radius:0 4px 4px 0}"
+    ".anb-v{position:absolute;top:50%;transform:translateY(-50%);color:#4a5a70;font-size:.76rem;white-space:nowrap;background:rgba(255,255,255,.85);padding:0 2px;border-radius:3px}"
+    ".anb-grid{position:absolute;top:0;bottom:0;border-left:1px solid #e6eaf0}"
+    ".anb-avg{position:absolute;top:0;bottom:0;border-left:2px solid #c46a10}"
+    ".anb-head{display:flex;height:18px}.anb-avgl{position:absolute;top:0;font-size:.74rem;color:#a14d00;font-weight:700;white-space:nowrap;transform:translateX(-50%)}"
+    ".anb-ax{position:relative;height:16px;border-top:1px solid #c9d1dc}.anb-ax span{position:absolute;transform:translateX(-50%);font-size:.72rem;color:#6a7686}"
+    "</style>")
+
+
+def annual_bar_html(rows, kind_index, label, sort_desc=False, width=360):
+    """
+    年間の当直回数の棒グラフ（HTML）。今月の先生の「1か月あたりの回数」を、0から伸びる横棒で並べる。
+    オレンジの縦線は平均。棒の先に数字、行にカーソルを合わせると回数・在籍月数が出る。並びは表と同じ（多い順にもできる）。
+    """
+    items = []
+    for r in rows:
+        v = r["c"][kind_index] if r["here"] else None
+        if v is None or r["m"] <= 0:
+            continue
+        items.append((r["name"], v, r["m"], v / r["m"]))
+    if not items:
+        return ""
+    if sort_desc:
+        items.sort(key=lambda x: -x[3])
+    avg = sum(x[3] for x in items) / len(items)
+    top = max(x[3] for x in items)
+    step = 0.5 if top <= 5 else 1.0
+    scale_max = max(step, math.ceil(top / step) * step)
+    ticks = [i * step for i in range(int(round(scale_max / step)) + 1)]
+    px = lambda v: v / scale_max * width
+    grid = "".join(f"<div class='anb-grid' style='left:{px(t):.0f}px'></div>" for t in ticks[1:])
+    avg_line = f"<div class='anb-avg' style='left:{px(avg):.0f}px'></div>"
+    body = ""
+    for name, v, m, rate in items:
+        w = px(rate)
+        tip = f"{name}：{label} {v}回・在籍 {m:.1f}か月・1か月あたり {rate:.1f}回".replace(".0か月", "か月")
+        body += (f"<div class='anb-row' title='{html_escape(tip)}'><span class='anb-n'>{html_escape(name)}</span>"
+                 f"<div class='anb-plot' style='width:{width + 40}px;height:24px'>{grid}{avg_line}"
+                 f"<div style='position:absolute;top:4px;left:0;width:{max(w, 1):.0f}px' class='anb-bar'></div>"
+                 f"<span class='anb-v' style='left:{w + 5:.0f}px'>{rate:.1f}</span></div></div>")
+    head = (f"<div class='anb-head'><span class='anb-n'></span><div class='anb-plot' style='width:{width + 40}px'>"
+            f"<span class='anb-avgl' style='left:{px(avg):.0f}px'>平均 {avg:.1f}</span></div></div>")
+    axis = (f"<div style='display:flex'><span class='anb-n'></span><div class='anb-plot anb-ax' style='width:{width}px'>"
+            + "".join(f"<span style='left:{px(t):.0f}px'>{t:g}</span>" for t in ticks) + "</div></div>")
+    return ANNUAL_BAR_CSS + f"<div class='anb'>{head}{body}{axis}</div>"
+
+
+def annual_bar_section(rows, key):
+    """年間の当直回数の表の下：1か月あたりの回数の棒グラフ。種類のボタンと「多い順」のチェック。"""
+    names = [k for k, _ in ANNUAL_BAR_KINDS]
+    c1, c2 = st.columns([5, 1.4], vertical_alignment="center")
+    with c1:
+        try:
+            kind = st.pills("棒グラフの種類", names, selection_mode="single", default="合計", key=f"{key}_kind",
+                            label_visibility="collapsed")
+        except (AttributeError, TypeError):   # 古いStreamlitで pills が使えない場合
+            kind = st.radio("棒グラフの種類", names, horizontal=True, key=f"{key}_kind", label_visibility="collapsed")
+    sort_desc = c2.checkbox("多い順に並べる", key=f"{key}_sort")
+    kind = kind or "合計"
+    html = annual_bar_html(rows, dict(ANNUAL_BAR_KINDS)[kind], kind, sort_desc)
+    if html:
+        st.markdown(html, unsafe_allow_html=True)
+        st.caption(f"1か月あたりの{kind}の回数（今の医師条件にいる先生）。オレンジの線は平均です。行にカーソルを合わせると、回数と在籍月数が出ます。")
+    else:
+        st.caption("棒グラフにできる回数がありません。")
+
+
 def annual_table_html(rows):
     body = ""
     for r in rows:
@@ -7472,6 +7546,8 @@ def annual_section(year, month, target_start, target_end, frac, restored_state, 
     annual_publish_rates(rows)   # 医師条件の表の「📊 年間（1か月あたり）」の列に使う
     st.markdown(f"**先生ごとの回数（{span}）**　<span style='font-size:.8rem;opacity:.7'>回数の右の札（月1.6など）は、1か月あたりの回数です（在籍月数で割った回数）。表の中でスクロールできます</span>", unsafe_allow_html=True)
     st.markdown(annual_table_html(rows), unsafe_allow_html=True)
+    st.markdown("**📊 1か月あたりの回数（棒グラフ）**")
+    annual_bar_section(rows, "annual_bar_main")
     st.caption(f"在籍月数：読み込んだ月のうち、その先生の名前が当直表にある月の数です（日数の割合で数えます。集計だけのファイルの月は、そのファイルの在籍月数）。当直が0回の月は入りません。"
                f"平均（1か月あたり{avg:.1f}回）とくらべます。「―」は分からない回数です。")
     st.download_button("📥 集計をExcelでダウンロード", annual_totals_xlsx(rows, f"年間の当直回数（{span}）"),
@@ -7525,6 +7601,8 @@ def annual_result_view(df_result, year, month, staff_names, created, now_word="�
     st.subheader(f"📊 年間の回数（{now_word}込み）")
     st.caption("回数の右の札（月1.6など）は1か月あたりの回数です。この当直案を入れた場合の、年間の回数です（表の中でスクロールできます）。")
     st.markdown(ANNUAL_TABLE_CSS + f"<div class='an-box'><table class='an-t'><thead>{head}</thead><tbody>{body}</tbody></table></div>", unsafe_allow_html=True)
+    st.markdown(f"**📊 1か月あたりの回数（{now_word}込み・棒グラフ）**")
+    annual_bar_section(rows, "annual_bar_sim")
 
 
 # 期間指定版の途中保存のシート（閲覧用の画面で、通常版の途中保存と一緒に選べるようにする）
@@ -7612,6 +7690,8 @@ def staff_view_page():
             st.markdown(f"<div style='font-weight:800;color:#24405f;font-size:1.02rem;margin-top:14px'>📊 年間の当直回数（{span}・見るだけ）</div>"
                         "<span style='font-size:.8rem;opacity:.7'>回数の右の札（月1.6など）は、1か月あたりの回数です（在籍月数で割った回数）。表の中でスクロールできます</span>", unsafe_allow_html=True)
             st.markdown(annual_table_html(rows), unsafe_allow_html=True)
+            st.markdown("**📊 1か月あたりの回数（棒グラフ）**")
+            annual_bar_section(rows, "annual_bar_view")
             st.caption(f"在籍月数：その先生の名前が当直表にある月の数です（日数の割合で数えます。当直が0回の月は入りません）。平均（1か月あたり{avg:.1f}回）とくらべます。"
                        "「―」は分からない回数です。途中保存したときの集計なので、作成中の当直案の分は入っていません。")
             shown_annual = True
