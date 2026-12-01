@@ -474,6 +474,9 @@ def work_state_restore():
     for name, cv in (data.get("comments") or {}).items():
         if isinstance(cv, (list, tuple)) and cv and str(cv[0]).strip():
             st.session_state[f"ng_import_comment_{name}_{y}_{m}"] = (str(cv[0]), str(cv[1]) if len(cv) > 1 else "")
+    for name in data.get("comments_manual") or []:
+        if f"ng_import_comment_{name}_{y}_{m}" in st.session_state:
+            st.session_state[f"ng_manual_comment_{name}_{y}_{m}"] = True
     for k, v in (data.get("alerts") or {}).items():
         if k in MATRIX_COUNT_ALERTS:
             st.session_state[f"alert_{k}"] = int(v)
@@ -1470,14 +1473,10 @@ with staff_box_ng:
                     st.markdown(f"#### 🩺 {doc_name} 先生のNG日")
                     note = doctor_notes.get(doc_name, "")
                     comment, comment_at = doctor_comments.get(doc_name, ("", ""))
-                    if note or comment:
+                    if note:   # 先生からのコメントは、カレンダーの下の「管理者へのコメント・要望」の欄に出す
                         with st.container(border=True):
-                            if comment:
-                                st.markdown(f"💬 **先生からのコメント**（専用URLから・{comment_at}）")
-                                st.text(comment)
-                            if note:
-                                st.markdown("📝 **医師条件の備考**")
-                                st.text(note)
+                            st.markdown("📝 **医師条件の備考**")
+                            st.text(note)
                     # 保存値は書き換えず、その日に実際に効く内容だけを表示する
                     # 「別途決定」の日は、別の方法で当番を決めるのでNGとして扱わない
                     shown = {d: "OK" if d in locked_days else effective_ng(st.session_state[f"ng_{doc_name}_{year}_{month}_{d}"], day_is_holiday[d]) for d in range(1, num_days + 1)}
@@ -1560,6 +1559,8 @@ with staff_box_ng:
                         st.button("全日NGにする", key=f"btn_all_{doc_name}_{year}_{month}", on_click=set_all_ng, args=(doc_name, year, month, num_days, "全NG", custom_holidays), use_container_width=True)
                     with col_btn2:
                         st.button("すべてOKに戻す", key=f"btn_clear_{doc_name}_{year}_{month}", on_click=set_all_ng, args=(doc_name, year, month, num_days, "OK", custom_holidays), use_container_width=True)
+                    # 紙の用紙と同じく、カレンダーの下に「管理者へのコメント・要望」（紙から書き写す・URLからのコメントもここに出る）
+                    admin_comment_box(doc_name, year, month, comment, comment_at)
 
             # 保存値（指定したとおりの内容）を医師条件へ書き込む。
             # 平日の全NGは計算上は宿NGと同じ、平日の日NGは計算に影響しない。
@@ -1642,7 +1643,7 @@ _cn_rows = comment_note_rows(staff_df, year, month)
 # 見出しの文字は固定にする（文字が変わると、開いている欄が閉じてしまうため）
 with st.expander("💬 先生方のコメント・備考の一覧", expanded=False):
     if _cn_rows:
-        st.caption(f"{len(_cn_rows)}名分。コメントは、URLから提出されたNG日を取り込んだ先生の分だけ表示します。備考は医師条件の「備考」列です。")
+        st.caption(f"{len(_cn_rows)}名分。コメントは、URLから取り込んだものと、②で紙から書き写したものを表示します。備考は医師条件の「備考」列です。")
         _parts = []
         for n, c, t, no in _cn_rows:
             empty = "<span class='e'>—</span>"
@@ -1660,7 +1661,7 @@ with st.expander("💬 先生方のコメント・備考の一覧", expanded=Fal
             "<table class='cn-table'><thead><tr><th>先生</th><th>💬 先生からのコメント</th><th>📝 備考</th></tr></thead>"
             f"<tbody>{_body}</tbody></table>", unsafe_allow_html=True)
     else:
-        st.caption("表示するコメント・備考はありません。コメントは、URLから提出されたNG日を取り込むと表示されます。")
+        st.caption("表示するコメント・備考はありません。コメントは、URLからの提出を取り込むか、②の「管理者へのコメント・要望」に書くと表示されます。")
 
 st.subheader("🎯 人数が足りないときに優先して埋める枠（任意）")
 st.info("全員の条件を満たす当直案が作れない場合に、どの枠から優先して埋めるかを決めます。数字が小さいほど優先し、同じ数字の枠は同順位として扱います。")
@@ -1695,6 +1696,7 @@ work_snapshot = {
     "staff_csv": keep_blank_slot_caps(staff_df).to_csv(index=False),   # 枠ごとの上限の空欄は空欄のまま保存する
     "priority": {k: int(v) for k, v in shortage_priority.items()},
     "comments": {n: list(v) for n, v in imported_comments(year, month).items()},
+    "comments_manual": manual_comment_names(year, month),   # ②で手入力したコメント（URLの取り込みで消さない）
     "alerts": {k: int(st.session_state.get(f"alert_{k}", v) or 0) for k, v in MATRIX_COUNT_ALERTS.items()},
     "annual": annual_snapshot(year, month),   # 年間の当直回数（月ごとの回数だけ）
     "group_rules": st.session_state.get("group_rules_current", default_group_rules()),   # 👥 グループの設定（メモを含む）
