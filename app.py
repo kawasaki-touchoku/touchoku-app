@@ -6669,7 +6669,8 @@ def group_rules_ui(restored_state, year, month, staff_is_template=False):
                    "グループは表の下の「＋」で足せます（いくつでも）。いらないグループは、行を選んで消せます。")
         for msg in st.session_state.pop("group_rules_notes", []):
             st.warning(msg)
-        config = {"グループ名": st.column_config.TextColumn("グループ名", width=120, help="ダブルクリックで名前を変えられます。例：年次上位")}
+        # グループ名の列は、医師条件の表の名前の列と同じく左に固定する（横にスクロールしても見える。見出しの行は上に固定される）
+        config = {"グループ名": _column(st.column_config.TextColumn, "グループ名", 120, "ダブルクリックで名前を変えられます。例：年次上位", pinned=True)}
         config.update({s: st.column_config.SelectboxColumn(s, options=DOC_GROUP_MARKS, required=True, default="◯",
                                                            width=header_fit_width(s, 80),   # 見出しが切れない幅
                                                            help="◯ 担当する　△ できるだけ担当しない（ほかの先生で埋まらないときだけ担当する）　× 担当しない")
@@ -7664,7 +7665,7 @@ def staff_view_page():
         slots = doc_group_slots()
         gdf = pd.DataFrame([[g] + [r[s] for s in slots] + [r.get(DOC_GROUP_LEVEL, DOC_GROUP_LEVEL_OFF), r.get(DOC_GROUP_MEMO, "")] for g, r in rules.items()],
                            columns=["グループ名"] + slots + [DOC_GROUP_LEVEL, DOC_GROUP_MEMO])
-        gcfg = {"グループ名": st.column_config.TextColumn("グループ名", width=120)}
+        gcfg = {"グループ名": _column(st.column_config.TextColumn, "グループ名", 120, None, pinned=True)}   # 左に固定
         gcfg.update({s: st.column_config.TextColumn(s, width=header_fit_width(s, 0)) for s in slots})
         gcfg[DOC_GROUP_LEVEL] = st.column_config.TextColumn(DOC_GROUP_LEVEL, width=header_fit_width(DOC_GROUP_LEVEL, 150))
         gcfg[DOC_GROUP_MEMO] = st.column_config.TextColumn(DOC_GROUP_MEMO, width=240)
