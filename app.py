@@ -3208,6 +3208,9 @@ def work_state_restore():
     for name, cv in (data.get("comments") or {}).items():
         if isinstance(cv, (list, tuple)) and cv and str(cv[0]).strip():
             st.session_state[f"ng_import_comment_{name}_{y}_{m}"] = (str(cv[0]), str(cv[1]) if len(cv) > 1 else "")
+    for name in data.get("comments_manual") or []:
+        if f"ng_import_comment_{name}_{y}_{m}" in st.session_state:
+            st.session_state[f"ng_manual_comment_{name}_{y}_{m}"] = True
     for k, v in (data.get("alerts") or {}).items():
         if k in MATRIX_COUNT_ALERTS:
             st.session_state[f"alert_{k}"] = int(v)
@@ -3447,7 +3450,7 @@ def staff_column_specs():
             "平日多め：平日の宿直を、できれば多めに入れます。休日多め：休日（土日祝と「休日にする」にした日）の日直・宿直を、できれば多めに入れます。"
             "月の回数は増えません（回数の中で、種類の割合を寄せるだけ）。休日回数の偏りを減らす決まりの方が優先です。空欄なら希望なし。"),
         STAFF_COMMENT_COLUMN: ("💬 先生からのコメント", 200, "comment",
-            "先生が専用URLから入れた「管理者へのコメント」です。取り込むと自動で入ります（この表では直せません）。"
+            "先生からの「管理者へのコメント・要望」です。URLからの提出を取り込むか、②で紙から書き写すと入ります（この表では直せません）。"
             "長いコメントは途中まで表示されます。マスをクリックすると全文が出ます。"),
         STAFF_ANNUAL_COLUMN: ("📊 年間（1か月あたり）", 190, "comment",
             "「📊 年間の当直回数」で読み込んだ集計の、1か月あたりの回数です（計＝当直合計、外＝外来、日＝日直、休＝休日）。"
@@ -4590,6 +4593,46 @@ def imported_comments(year, month):
             if k.startswith(prefix) and k.endswith(suffix) and v and str(v[0]).strip()}
 
 
+def manual_comment_names(year, month):
+    """②で手入力（紙から書き写し）したコメントの先生。URLの取り込みでは消さない。"""
+    prefix, suffix = "ng_manual_comment_", f"_{year}_{month}"
+    return [k[len(prefix):-len(suffix)] for k, v in st.session_state.items()
+            if k.startswith(prefix) and k.endswith(suffix) and v]
+
+
+def _save_admin_comment(doc, year, month, widget_key):
+    """「💾 コメントを保存」：書いた文をその先生のコメントにする（空なら消す）。URLからのコメントと同じところに出る。"""
+    text = str(st.session_state.get(widget_key, "")).strip()
+    if text:
+        st.session_state[f"ng_import_comment_{doc}_{year}_{month}"] = (text, remote_now())
+        st.session_state[f"ng_manual_comment_{doc}_{year}_{month}"] = True
+        st.toast(f"💾 {doc} 先生のコメントを保存しました。")
+    else:
+        st.session_state.pop(f"ng_import_comment_{doc}_{year}_{month}", None)
+        st.session_state.pop(f"ng_manual_comment_{doc}_{year}_{month}", None)
+        st.toast(f"{doc} 先生のコメントを消しました。")
+
+
+def admin_comment_box(doc, year, month, comment, comment_at):
+    """
+    ②の先生ごとの欄（カレンダーの下）：紙の用紙と同じ「管理者へのコメント・要望（任意）」の欄。
+    紙で受け取ったコメントを書き写す。URLから取り込んだコメントがあれば、その文が入った状態で出る。
+    """
+    # 保存されているコメントが変わったら（保存・URLの取り込み）、書く欄もその文で作り直す
+    ver = hashlib.sha256(f"{comment}|{comment_at}".encode()).hexdigest()[:10]
+    widget_key = f"admin_comment_{doc}_{year}_{month}_{ver}"
+    with st.container(border=True):
+        st.markdown("<div style='font-weight:800;color:#24405f'>管理者へのコメント・要望（任意）</div>", unsafe_allow_html=True)
+        st.caption("紙の用紙のいちばん下の欄を書き写します。URLから届いたコメントも、ここに出ます。")
+        st.text_area("管理者へのコメント・要望", value=comment, key=widget_key, height=90, label_visibility="collapsed",
+                     placeholder="（コメントはありません）")
+        c1, c2 = st.columns([1.3, 3], vertical_alignment="center")
+        c1.button("💾 コメントを保存", key=f"admin_comment_save_{doc}_{year}_{month}", use_container_width=True,
+                  on_click=_save_admin_comment, args=(doc, year, month, widget_key))
+        if comment_at:
+            c2.caption(f"{str(comment_at)[:16]} に保存")
+
+
 def remote_comments_safe(year, month):
     """
     その年月に先生方が専用URLから書いたコメント {先生: (コメント, 保存日時)}。
@@ -4656,18 +4699,23 @@ def import_remote_ng(year, month, submissions, mode="merge"):
         result, base = planned_import(doctor, year, month, submitted, mode)
         # 取り消せるように、最初に取り込む前のNG日を覚えておく（取り込み直しても、いちばん最初の状態に戻せる）
         undo_key = f"ng_import_undo_{doctor}_{year}_{month}"
+        ckey, mkey = f"ng_import_comment_{doctor}_{year}_{month}", f"ng_manual_comment_{doctor}_{year}_{month}"
         if undo_key not in st.session_state:
             before = {d: st.session_state.get(f"ng_{doctor}_{year}_{month}_{d}", "OK") for d in range(1, num_days + 1)}
             st.session_state[undo_key] = {d: v for d, v in before.items() if v != "OK"}
+            # 取り込む前のコメント（手入力のものなど）も覚えておく（取り消したときに戻す）
+            st.session_state[f"ng_import_undo_comment_{doctor}_{year}_{month}"] = (st.session_state.get(ckey), bool(st.session_state.get(mkey)))
         for d in range(1, num_days + 1):
             st.session_state[f"ng_{doctor}_{year}_{month}_{d}"] = result.get(d, "OK")
         st.session_state[f"ng_import_last_{doctor}_{year}_{month}"] = (result, base)
         # 先生のコメントも、取り込んだときだけアプリ（医師別の当直一覧など）に表示する
+        # URLにコメントがあるときはそれにする。URLのコメントが空でも、②で手入力したコメントは消さない
         comment = str(r.get("コメント", "")).strip()
         if comment:
-            st.session_state[f"ng_import_comment_{doctor}_{year}_{month}"] = (comment, r.get("保存日時", ""))
-        else:
-            st.session_state.pop(f"ng_import_comment_{doctor}_{year}_{month}", None)
+            st.session_state[ckey] = (comment, r.get("保存日時", ""))
+            st.session_state.pop(mkey, None)
+        elif not st.session_state.get(mkey):
+            st.session_state.pop(ckey, None)
     how = "管理者の入力と合わせて" if mode == "merge" else "先生の提出内容に置き換えて"
     st.session_state["remote_import_message"] = f"{len(submissions)}名分のNG日を、{how}取り込みました。"
 
@@ -4688,7 +4736,16 @@ def undo_remote_import(year, month, names):
         for d in range(1, num_days + 1):
             st.session_state[f"ng_{name}_{year}_{month}_{d}"] = before.get(d, "OK")
         st.session_state.pop(f"ng_import_last_{name}_{year}_{month}", None)
-        st.session_state.pop(f"ng_import_comment_{name}_{year}_{month}", None)
+        # コメント：取り込んだあとに②で手入力したものは残す。そうでなければ、取り込む前のコメントに戻す
+        ckey, mkey = f"ng_import_comment_{name}_{year}_{month}", f"ng_manual_comment_{name}_{year}_{month}"
+        prev, prev_manual = st.session_state.pop(f"ng_import_undo_comment_{name}_{year}_{month}", None) or (None, False)
+        if not st.session_state.get(mkey):
+            if prev:
+                st.session_state[ckey] = tuple(prev)
+                if prev_manual:
+                    st.session_state[mkey] = True
+            else:
+                st.session_state.pop(ckey, None)
         st.session_state.pop(f"ng_dirty::{name}", None)
         done.append(name)
     if done:
@@ -7735,6 +7792,9 @@ def manual_page():
             + _ug_step(None, "反映する", "カレンダーの下",
                        ["<b>「NG日を反映する」</b>を押します。反映していない変更があると、ボタンがオレンジに光ります。",
                         "反映せずに別の先生に切り替えようとすると、注意が出ます。"])
+            + _ug_step(None, "コメントを書き写す", "カレンダーの下の「管理者へのコメント・要望」",
+                       ["紙の用紙のいちばん下の欄に書かれたコメントを書き写し、<b>「💾 コメントを保存」</b>を押します。",
+                        "③の表の「💬 先生からのコメント」の列や、「💬 先生方のコメント・備考の一覧」に出ます。"], optional=True)
             + "<h4>方法2：先生方に専用URLから入れてもらう</h4>"
             "<div class='lead'>② の中の「📨 先生方からのNG日入力（専用URL）」を開き、管理用パスワードを入れて使います。</div>"
             + _ug_step(None, "受付を開始する", "📨 先生方からのNG日入力（専用URL）",
@@ -8706,14 +8766,10 @@ with staff_box_ng:
                     st.markdown(f"#### 🩺 {doc_name} 先生のNG日")
                     note = doctor_notes.get(doc_name, "")
                     comment, comment_at = doctor_comments.get(doc_name, ("", ""))
-                    if note or comment:
+                    if note:   # 先生からのコメントは、カレンダーの下の「管理者へのコメント・要望」の欄に出す
                         with st.container(border=True):
-                            if comment:
-                                st.markdown(f"💬 **先生からのコメント**（専用URLから・{comment_at}）")
-                                st.text(comment)
-                            if note:
-                                st.markdown("📝 **医師条件の備考**")
-                                st.text(note)
+                            st.markdown("📝 **医師条件の備考**")
+                            st.text(note)
                     # 保存値は書き換えず、その日に実際に効く内容だけを表示する
                     # 「別途決定」の日は、別の方法で当番を決めるのでNGとして扱わない
                     shown = {d: "OK" if d in locked_days else effective_ng(st.session_state[f"ng_{doc_name}_{year}_{month}_{d}"], day_is_holiday[d]) for d in range(1, num_days + 1)}
@@ -8795,6 +8851,8 @@ with staff_box_ng:
                         st.button("全日NGにする", key=f"btn_all_{doc_name}_{year}_{month}", on_click=set_all_ng, args=(doc_name, year, month, num_days, "全NG", custom_holidays), use_container_width=True)
                     with col_btn2:
                         st.button("すべてOKに戻す", key=f"btn_clear_{doc_name}_{year}_{month}", on_click=set_all_ng, args=(doc_name, year, month, num_days, "OK", custom_holidays), use_container_width=True)
+                    # 紙の用紙と同じく、カレンダーの下に「管理者へのコメント・要望」（紙から書き写す・URLからのコメントもここに出る）
+                    admin_comment_box(doc_name, year, month, comment, comment_at)
 
             # 保存値（指定したとおりの内容）を医師条件へ書き込む。
             # 平日の全NGは計算上は宿NGと同じ、平日の日NGは計算に影響しない。
@@ -8877,7 +8935,7 @@ _cn_rows = comment_note_rows(staff_df, year, month)
 # 見出しの文字は固定にする（文字が変わると、開いている欄が閉じてしまうため）
 with st.expander("💬 先生方のコメント・備考の一覧", expanded=False):
     if _cn_rows:
-        st.caption(f"{len(_cn_rows)}名分。コメントは、URLから提出されたNG日を取り込んだ先生の分だけ表示します。備考は医師条件の「備考」列です。")
+        st.caption(f"{len(_cn_rows)}名分。コメントは、URLから取り込んだものと、②で紙から書き写したものを表示します。備考は医師条件の「備考」列です。")
         _parts = []
         for n, c, t, no in _cn_rows:
             empty = "<span class='e'>—</span>"
@@ -8895,7 +8953,7 @@ with st.expander("💬 先生方のコメント・備考の一覧", expanded=Fal
             "<table class='cn-table'><thead><tr><th>先生</th><th>💬 先生からのコメント</th><th>📝 備考</th></tr></thead>"
             f"<tbody>{_body}</tbody></table>", unsafe_allow_html=True)
     else:
-        st.caption("表示するコメント・備考はありません。コメントは、URLから提出されたNG日を取り込むと表示されます。")
+        st.caption("表示するコメント・備考はありません。コメントは、URLからの提出を取り込むか、②の「管理者へのコメント・要望」に書くと表示されます。")
 
 st.subheader("🎯 人数が足りないときに優先して埋める枠（任意）")
 st.info("全員の条件を満たす当直案が作れない場合に、どの枠から優先して埋めるかを決めます。数字が小さいほど優先し、同じ数字の枠は同順位として扱います。")
@@ -8929,6 +8987,7 @@ work_snapshot = {
     "staff_csv": keep_blank_slot_caps(staff_df).to_csv(index=False),   # 枠ごとの上限の空欄は空欄のまま保存する
     "priority": {k: int(v) for k, v in shortage_priority.items()},
     "comments": {n: list(v) for n, v in imported_comments(year, month).items()},
+    "comments_manual": manual_comment_names(year, month),   # ②で手入力したコメント（URLの取り込みで消さない）
     "alerts": {k: int(st.session_state.get(f"alert_{k}", v) or 0) for k, v in MATRIX_COUNT_ALERTS.items()},
     "annual": annual_snapshot(year, month),   # 年間の当直回数（月ごとの回数だけ）
     "group_rules": st.session_state.get("group_rules_current", default_group_rules()),   # 👥 グループの設定（メモを含む）
