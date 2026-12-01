@@ -7221,10 +7221,10 @@ def annual_rows(tot, staff_names):
 
 
 ANNUAL_TABLE_CSS = (
-    "<style>.an-t{width:100%;border-collapse:collapse;font-size:.85rem}"
+    "<style>.an-t{width:auto;border-collapse:collapse;font-size:.85rem}.an-t td:first-child{min-width:5.5em}"   # 中身の幅に合わせて詰める（画面いっぱいに広げない）
     ".an-t th,.an-t td{border-bottom:1px solid rgba(128,144,160,.3);padding:3px 8px;text-align:right;white-space:nowrap}"
     ".an-t th{background:#eef1f5;font-weight:600}.an-t td:first-child,.an-t th:first-child{text-align:left}"
-    ".an-box{max-height:420px;overflow:auto;border:1px solid rgba(128,144,160,.35);border-radius:8px;margin:2px 0 6px}"
+    ".an-box{max-height:420px;overflow:auto;border:1px solid rgba(128,144,160,.35);border-radius:8px;margin:2px 0 6px;width:fit-content;max-width:100%}"
     ".an-box thead{position:sticky;top:0;z-index:2}.an-box .an-t{border-collapse:separate;border-spacing:0}"
     ".an-t .pm{display:inline-block;margin-left:5px;font-size:.72rem;font-weight:500;color:#4a5a70;background:#e6ebf2;border-radius:999px;padding:0 6px}"
     ".an-t tbody tr:nth-child(even) td{background:#eef3fb}.an-t tbody tr:nth-child(even) .pm{background:#dbe4f1}"   # 1行おきにうすい青
