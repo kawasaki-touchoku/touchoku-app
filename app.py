@@ -7227,6 +7227,9 @@ ANNUAL_TABLE_CSS = (
     ".an-t th{background:#eef1f5;font-weight:600}.an-t td:first-child,.an-t th:first-child{text-align:left}"
     ".an-box{max-height:420px;overflow:auto;border:1px solid rgba(128,144,160,.35);border-radius:8px;margin:2px 0 6px;width:fit-content;max-width:100%}"
     ".an-box thead{position:sticky;top:0;z-index:2}.an-box .an-t{border-collapse:separate;border-spacing:0}"
+    # 一番左の列（先生の名前）を左に固定（医師条件の表と同じ。横にスクロールしても名前が見える）
+    ".an-box .an-t td:first-child{position:sticky;left:0;z-index:1;background:#fff;box-shadow:inset -1px 0 0 rgba(128,144,160,.35)}"
+    ".an-box .an-t th.nm{position:sticky;left:0;z-index:3;box-shadow:inset -1px 0 0 rgba(128,144,160,.35)}"
     ".an-t .pm{display:inline-block;margin-left:5px;font-size:.72rem;font-weight:500;color:#4a5a70;background:#e6ebf2;border-radius:999px;padding:0 6px}"
     ".an-t tbody tr:nth-child(even) td{background:#eef3fb}.an-t tbody tr:nth-child(even) .pm{background:#dbe4f1}"   # 1行おきにうすい青
     ".an-t tbody tr:hover td{background:#fff3e0}.an-t tbody tr:hover .pm{background:#fde2bf}"   # カーソルを合わせた行はオレンジ（医師条件の表と同じ）
@@ -7261,7 +7264,7 @@ ANNUAL_TABLE_GROUPS = [("枠の種類", [(4, "病棟（A・B）"), (5, "外来")
 
 def annual_head_html(first_cols, suffix=""):
     """集計の表の見出し（2段）。first_cols は左の列の見出し、suffix は「（年間）」など。"""
-    top = "".join(f"<th rowspan=2>{c}</th>" for c in first_cols)
+    top = "".join(f"<th rowspan=2{' class=nm' if i == 0 else ''}>{c}</th>" for i, c in enumerate(first_cols))   # nm＝左に固定する名前の列
     top += "".join(f"<th class='grp' colspan={len(cols)}>{g}{suffix}</th>" for g, cols in ANNUAL_TABLE_GROUPS)
     top += (f"<th class='grp' rowspan=2>合計{suffix}</th>"
             "<th class='grp l' rowspan=2>平均との差<br><span style='font-weight:400;font-size:.72rem'>（1か月あたりの合計）</span></th>")
