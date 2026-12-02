@@ -578,7 +578,7 @@ def work_save_floating():
                     st.selectbox(f"読み込む途中保存（新しい順・最大{WORK_HISTORY_KEEP}回分）", list(_labels),
                                  format_func=lambda sid: _labels[sid], key="work_restore_pick")
                     st.button("この作業を読み込む", key="work_restore", type="primary", on_click=work_state_restore)
-                    st.caption("期間・休日と別途決定の日・増員設定・確定当直・医師条件（NG日を含む）・取り込んだ先生のコメント・不足時の優先順位・アラートの基準が、"
+                    st.caption("期間・休日と別途決定の日・増員設定・確定当直・医師条件（NG日を含む）・先生からのコメント（取り込んだもの・書き写したもの）・不足時の優先順位・アラートの基準が、"
                                "途中保存したときの状態に戻ります。今の画面の入力内容は置き換わります。")
                 else:
                     st.caption("まだ途中保存された作業はありません。左の「💾 作業を途中保存する」で保存できます。")
