@@ -526,6 +526,8 @@ def carry_over_staff(year, month):
     if data.get("paper_notes") is not None:   # 紙で配る用紙の注意書きも引き継ぐ
         st.session_state[PAPER_NOTES_KEY] = str(data["paper_notes"])
         st.session_state.pop("paper_form_notes_edit", None)
+    # 年間の当直回数も引き継ぐ（通常版の分と、期間指定版で前に途中保存した分を合わせる）
+    annual_done = carry_over_annual(state, data.get("annual"), latest_period_annual())
     st.session_state["restored_state"] = state
     st.session_state["uploader_gen"] = st.session_state.get("uploader_gen", 0) + 1
     st.session_state.pop("last_uploaded_file_id", None)
@@ -534,7 +536,8 @@ def carry_over_staff(year, month):
     st.session_state.pop("staff_added_names", None)
     st.session_state["carry_over_message"] = (
         "success", f"{saved_at} に途中保存した{data.get('year')}年{data.get('month')}月の医師条件（{len(df)}名）を引き継ぎました。"
-                   "NG日・希望日・先生のコメントは空にしてあります。")
+                   + ("年間の当直回数も引き継ぎました。" if annual_done else "")
+                   + "NG日・希望日・先生のコメントは空にしてあります。")
 
 
 def work_save_floating():

@@ -3236,6 +3236,37 @@ def work_state_restore():
     st.session_state["work_restore_gen"] = st.session_state.get("work_restore_gen", 0) + 1
 
 
+def latest_period_annual():
+    """期間指定版で途中保存した中で、いちばん新しい「年間の当直回数」（月ごとの回数だけ）。医師条件は読まない。"""
+    try:
+        for _, _, data in work_state_entries(WORK_STATE_SHEETS_PERIOD):
+            annual = data.get("annual") or {}
+            if annual.get("pieces") or annual.get("summaries"):
+                return annual
+    except Exception:
+        pass
+    return {}
+
+
+def carry_over_annual(state, *annuals):
+    """
+    医師条件の引き継ぎのとき、「年間の当直回数」（月ごとの回数だけ）も引き継ぐ。
+    annuals：引き継ぎ元の途中保存の分と、期間指定版の途中保存の分など。今の画面にすでにある分（読み込んだ掲示用Excel・集計だけのファイル）とも合わせる。
+    同じ月が重なったときは、ふだんの集計と同じく、あとから作ったほうを使う。戻り値：引き継いだかどうか
+    """
+    annuals = [a for a in annuals if a and (a.get("pieces") or a.get("summaries"))]
+    if not annuals:
+        return False
+    pieces, summaries = [], []
+    for a in annuals:
+        pieces += [p for p in a.get("pieces", []) if p not in pieces]
+        summaries += [x for x in a.get("summaries", []) if x not in summaries]
+    pieces += [p for p in st.session_state.get("annual_saved", []) if p not in pieces]
+    summaries += [x for x in st.session_state.get("annual_summaries_saved", []) if x not in summaries]
+    state["annual"] = {**annuals[0], "pieces": pieces, "summaries": summaries}
+    return True
+
+
 def carry_over_staff(year, month):
     """
     途中保存してある医師条件（回数・間隔・翌日PM duty・備考など）を、今の年月に引き継ぐ（ボタンのコールバック）。
@@ -3260,6 +3291,8 @@ def carry_over_staff(year, month):
     if data.get("paper_notes") is not None:   # 紙で配る用紙の注意書きも引き継ぐ
         st.session_state[PAPER_NOTES_KEY] = str(data["paper_notes"])
         st.session_state.pop("paper_form_notes_edit", None)
+    # 年間の当直回数も引き継ぐ（期間指定版で途中保存した分も合わせる。期間指定版の医師条件は使わない）
+    annual_done = carry_over_annual(state, data.get("annual"), latest_period_annual())
     st.session_state["restored_state"] = state
     st.session_state["uploader_gen"] = st.session_state.get("uploader_gen", 0) + 1
     st.session_state.pop("last_uploaded_file_id", None)
@@ -3268,7 +3301,8 @@ def carry_over_staff(year, month):
     st.session_state.pop("staff_added_names", None)
     st.session_state["carry_over_message"] = (
         "success", f"{saved_at} に途中保存した{data.get('year')}年{data.get('month')}月の医師条件（{len(df)}名）を引き継ぎました。"
-                   "NG日・希望日・先生のコメントは空にしてあります。")
+                   + ("年間の当直回数も引き継ぎました。" if annual_done else "")
+                   + "NG日・希望日・先生のコメントは空にしてあります。")
 
 
 # ==========================================
@@ -7832,7 +7866,7 @@ def manual_page():
                        tip="確定当直に入れるのは、ふつうは<b>前月</b>の掲示用Excelです。", optional=True)
             + _ug_band("👩‍⚕️ 先生ごとの条件（NG日・回数など）")
             + _ug_step(1, "以前の医師条件の取り込み・医師の追加（外す）", "",
-                       ["<b>方法1</b>：新しい月なら<b>「📋 前月の医師条件を引き継ぐ」</b>を押します。前月の途中保存の医師条件（回数・間隔・翌日PM duty・グループ・多め希望・備考など）が入り、NG日・希望日・コメントは空になります。",
+                       ["<b>方法1</b>：新しい月なら<b>「📋 前月の医師条件を引き継ぐ」</b>を押します。前月の途中保存の医師条件（回数・間隔・翌日PM duty・グループ・多め希望・備考など）が入り、NG日・希望日・コメントは空になります。年間の当直回数も一緒に引き継ぎます（期間指定版で途中保存した分も合わせます。期間指定版の医師条件は引き継ぎません）。",
                         "<b>方法2</b>：手元のExcel（ひな形は「📥 ひな形（Excel）をダウンロード」）を、緑の点線の枠にドラッグ＆ドロップします。NG日・希望日が入っているときは「今月の分として使う」か「空にする」かを選びます（前月のファイルなら「空にする」）。",
                         "「今の名簿」と「読み込んだ医師条件」（見るだけの表）で、正しく読み込めたかを確認します。",
                         "新しく来た先生は<b>「➕ 先生を追加する」</b>（名前・入れる位置・条件のもと）、いなくなった先生は<b>「➖ 先生を外す」</b>で直します。"])
@@ -7945,7 +7979,7 @@ def manual_page():
             + "<h4>通常版と違うところ</h4><ul>"
             "<li>医師条件の回数（月上限・月下限・休日上限・各枠の上限など）は、<b>期間全体での回数</b>として扱います。期間が長い分、必要に応じて多めにしてください。</li>"
             "<li>希望日は、翌月の日を「1/3」「1/3:A宿直」のように月も付けて書きます（今月の日は「30」「30:A宿直」のままで構いません）。</li>"
-            "<li>「📋 前月の医師条件を引き継ぐ」は、<b>通常版で途中保存した医師条件</b>を読み込みます。</li>"
+            "<li>「📋 前月の医師条件を引き継ぐ」は、<b>通常版で途中保存した医師条件</b>を読み込みます（年間の当直回数も一緒に引き継ぎます）。期間指定版の医師条件は、通常版には引き継がれません。</li>"
             "<li>途中保存は、通常版とは別の場所に残ります（新しいものから20回分）。</li>"
             "<li>先生方の専用URLと案内書類は、通常版と同じものを使います。期間指定版で受付を開始すると、先生方の画面が期間のカレンダーに切り替わります（通常版の受付は終わります）。</li></ul>")
     if t_trouble:
