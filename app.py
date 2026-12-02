@@ -7222,7 +7222,7 @@ def annual_rows(tot, staff_names):
 
 
 ANNUAL_TABLE_CSS = (
-    "<style>.an-t{width:auto;border-collapse:collapse;font-size:.85rem}.an-t td:first-child{min-width:5.5em}"   # 中身の幅に合わせて詰める（画面いっぱいに広げない）
+    "<style>.an-t{width:auto;border-collapse:collapse;font-size:.85rem}.an-t td:first-child{min-width:4em}.an-t .gone-m{margin-left:2px;font-size:.75rem}"   # 中身の幅に合わせて詰める（画面いっぱいに広げない）
     ".an-t th,.an-t td{border-bottom:1px solid rgba(128,144,160,.3);padding:3px 8px;text-align:right;white-space:nowrap}"
     ".an-t th{background:#eef1f5;font-weight:600}.an-t td:first-child,.an-t th:first-child{text-align:left}"
     ".an-box{max-height:420px;overflow:auto;border:1px solid rgba(128,144,160,.35);border-radius:8px;margin:2px 0 6px;width:fit-content;max-width:100%}"
@@ -7282,12 +7282,13 @@ def annual_body_cells(r):
 # 年間の当直回数の棒グラフ：1か月あたりの回数（種類はボタンで切り替え）。（種類の名前, 回数のリストの何番目か）
 ANNUAL_BAR_KINDS = [("合計", 0), ("病棟", 4), ("外来", 5), ("宿直", 1), ("日直", 2), ("平日", 6), ("休日", 3)]
 ANNUAL_BAR_CSS = (
-    "<style>.anb{position:relative;width:fit-content;max-width:100%;max-height:440px;overflow:auto;border:1px solid rgba(128,144,160,.35);"
-    "border-radius:8px;padding:6px 14px 8px 8px;margin:4px 0 6px;font-size:.8rem}"
+    "<style>.anb{position:relative;width:min(560px,100%);max-height:440px;overflow:auto;border:1px solid rgba(128,144,160,.35);"
+    "border-radius:8px;padding:6px 10px 8px 6px;margin:4px 0 6px;font-size:.8rem;box-sizing:border-box}"
     ".anb-row{display:flex;align-items:center;height:24px;border-radius:4px}.anb-row:hover{background:#fff3e0}"
-    ".anb-n{width:6.5em;padding-left:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#31333f}"
-    ".anb-plot{position:relative;flex:none}.anb-bar{height:16px;background:#4a73b5;border-radius:0 4px 4px 0}"
-    ".anb-v{position:absolute;top:50%;transform:translateY(-50%);color:#4a5a70;font-size:.76rem;white-space:nowrap;background:rgba(255,255,255,.85);padding:0 2px;border-radius:3px}"
+    ".anb-n{flex:none;width:5.2em;padding-left:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#31333f}"   # 名前の列は縮めない
+    ".anb-plot{position:relative;flex:1;min-width:120px;margin-right:2.4em}"   # 右の2.4emは、いちばん長い棒の数字の分
+    ".anb-bar{position:absolute;top:4px;left:0;height:16px;background:#4a73b5;border-radius:0 4px 4px 0;min-width:1px}"
+    ".anb-v{position:absolute;top:50%;transform:translateY(-50%);margin-left:5px;color:#4a5a70;font-size:.76rem;white-space:nowrap;background:rgba(255,255,255,.85);padding:0 2px;border-radius:3px}"
     ".anb-grid{position:absolute;top:0;bottom:0;border-left:1px solid #e6eaf0}"
     ".anb-avg{position:absolute;top:0;bottom:0;border-left:2px solid #c46a10}"
     ".anb-head{display:flex;height:18px}.anb-avgl{position:absolute;top:0;font-size:.74rem;color:#a14d00;font-weight:700;white-space:nowrap;transform:translateX(-50%)}"
@@ -7295,10 +7296,11 @@ ANNUAL_BAR_CSS = (
     "</style>")
 
 
-def annual_bar_html(rows, kind_index, label, sort_desc=False, width=360):
+def annual_bar_html(rows, kind_index, label, sort_desc=False):
     """
     年間の当直回数の棒グラフ（HTML）。今月の先生の「1か月あたりの回数」を、0から伸びる横棒で並べる。
     オレンジの縦線は平均。棒の先に数字、行にカーソルを合わせると回数・在籍月数が出る。並びは表と同じ（多い順にもできる）。
+    棒の長さ・位置は「％」で決めるので、スマホなど狭い画面でも画面の幅に合わせて縮む。
     """
     items = []
     for r in rows:
@@ -7315,21 +7317,21 @@ def annual_bar_html(rows, kind_index, label, sort_desc=False, width=360):
     step = 0.5 if top <= 5 else 1.0
     scale_max = max(step, math.ceil(top / step) * step)
     ticks = [i * step for i in range(int(round(scale_max / step)) + 1)]
-    px = lambda v: v / scale_max * width
-    grid = "".join(f"<div class='anb-grid' style='left:{px(t):.0f}px'></div>" for t in ticks[1:])
-    avg_line = f"<div class='anb-avg' style='left:{px(avg):.0f}px'></div>"
+    pct = lambda v: v / scale_max * 100
+    grid = "".join(f"<div class='anb-grid' style='left:{pct(t):.2f}%'></div>" for t in ticks[1:])
+    avg_line = f"<div class='anb-avg' style='left:{pct(avg):.2f}%'></div>"
     body = ""
     for name, v, m, rate in items:
-        w = px(rate)
+        w = pct(rate)
         tip = f"{name}：{label} {v}回・在籍 {m:.1f}か月・1か月あたり {rate:.1f}回".replace(".0か月", "か月")
         body += (f"<div class='anb-row' title='{html_escape(tip)}'><span class='anb-n'>{html_escape(name)}</span>"
-                 f"<div class='anb-plot' style='width:{width + 40}px;height:24px'>{grid}{avg_line}"
-                 f"<div style='position:absolute;top:4px;left:0;width:{max(w, 1):.0f}px' class='anb-bar'></div>"
-                 f"<span class='anb-v' style='left:{w + 5:.0f}px'>{rate:.1f}</span></div></div>")
-    head = (f"<div class='anb-head'><span class='anb-n'></span><div class='anb-plot' style='width:{width + 40}px'>"
-            f"<span class='anb-avgl' style='left:{px(avg):.0f}px'>平均 {avg:.1f}</span></div></div>")
-    axis = (f"<div style='display:flex'><span class='anb-n'></span><div class='anb-plot anb-ax' style='width:{width}px'>"
-            + "".join(f"<span style='left:{px(t):.0f}px'>{t:g}</span>" for t in ticks) + "</div></div>")
+                 f"<div class='anb-plot' style='height:24px'>{grid}{avg_line}"
+                 f"<div class='anb-bar' style='width:{w:.2f}%'></div>"
+                 f"<span class='anb-v' style='left:{w:.2f}%'>{rate:.1f}</span></div></div>")
+    head = (f"<div class='anb-head'><span class='anb-n'></span><div class='anb-plot'>"
+            f"<span class='anb-avgl' style='left:{pct(avg):.2f}%'>平均 {avg:.1f}</span></div></div>")
+    axis = ("<div style='display:flex'><span class='anb-n'></span><div class='anb-plot anb-ax'>"
+            + "".join(f"<span style='left:{pct(t):.2f}%'>{t:g}</span>" for t in ticks) + "</div></div>")
     return ANNUAL_BAR_CSS + f"<div class='anb'>{head}{body}{axis}</div>"
 
 
@@ -7356,9 +7358,11 @@ def annual_bar_section(rows, key):
 def annual_table_html(rows):
     body = ""
     for r in rows:
-        name = html_escape(r["name"]) + ("" if r["here"] else "（今月はいない先生）")
+        name = html_escape(r["name"]) + ("" if r["here"] else "<span class='gone-m'>※</span>")   # ※＝今の医師条件にいない先生（表の下で説明）
         body += f"<tr class='{'' if r['here'] else 'gone'}'><td>{name}</td><td>{annual_fmt_months(r['m'])}</td>{annual_body_cells(r)}</tr>"
-    return ANNUAL_TABLE_CSS + f"<div class='an-box'><table class='an-t'><thead>{annual_head_html(['先生', '在籍月数'])}</thead><tbody>{body}</tbody></table></div>"
+    note = ("<div style='font-size:.75rem;opacity:.7;margin:-2px 0 6px'>※ 今の医師条件にいない先生（年間の分だけある先生）</div>"
+            if any(not r["here"] for r in rows) else "")
+    return ANNUAL_TABLE_CSS + f"<div class='an-box'><table class='an-t'><thead>{annual_head_html(['先生', '在籍月数'])}</thead><tbody>{body}</tbody></table></div>" + note
 
 
 def annual_totals_xlsx(rows, title):
