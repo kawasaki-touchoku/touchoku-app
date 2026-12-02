@@ -2687,7 +2687,10 @@ REMOTE_SHEETS = {
     # 期間指定版の途中保存（期間指定版のページでも同じものを登録する。閲覧用の画面は通常版の中で開くため、ここにも書いておく）
     "saved_state_period": ["項目", "値"],
     "saved_history_period": ["保存ID", "保存日時", "年月", "番号", "内容"],
+    # 基本の医師条件（ふつうの月の医師条件を1つだけ。途中保存とは別に残す）
+    "saved_base": ["保存ID", "保存日時", "年月", "番号", "内容"],
 }
+BASE_STATE_SHEETS = {"legacy": None, "history": "saved_base"}
 
 
 def remote_now():
@@ -3267,14 +3270,93 @@ def carry_over_annual(state, *annuals):
     return True
 
 
-def carry_over_staff(year, month):
+def base_state_info():
+    """基本の医師条件 (登録日時, 内容) を返す。なければ (None, None)。"""
+    try:
+        entries = work_state_entries(BASE_STATE_SHEETS)
+    except Exception:
+        entries = []
+    entries = [e for e in entries if e[2].get("staff_csv")]
+    return (entries[0][1], entries[0][2]) if entries else (None, None)
+
+
+def base_state_register(year, month):
     """
-    途中保存してある医師条件（回数・間隔・翌日PM duty・備考など）を、今の年月に引き継ぐ（ボタンのコールバック）。
-    月ごとに変わる NG日・希望日・先生のコメントは空にする。
+    「⭐ 基本として登録する」（ボタンのコールバック）：③の表の今の医師条件を、基本の医師条件として1つだけ保存する。
+    中身は引き継ぎと同じ（先生の名前・回数・勤務間隔・翌日PM duty・グループ・備考など、グループの設定、用紙の注意書き）。
+    NG日・希望日は入れない。前の基本と置き換わる。
     """
-    saved_at, data = work_state_for_carry(year, month)
+    csv_text = st.session_state.get("staff_current_csv")
+    if not csv_text:
+        st.session_state["base_state_message"] = ("error", "登録する医師条件がありません。")
+        return
+    df = parse_staff_csv(csv_text.encode("utf-8"))
+    df = df[[bool(clean_text(n)) and clean_text(n).lower() not in ("nan", "none") for n in df.get("先生の名前", pd.Series(dtype=str))]]
+    for col in (NG_COLUMN, REQUEST_COLUMN):
+        if col in df.columns:
+            df[col] = ""
+    data = {"year": year, "month": month, "staff_csv": df.to_csv(index=False),
+            "group_rules": st.session_state.get("group_rules_current", default_group_rules()),
+            "paper_notes": st.session_state.get(PAPER_NOTES_KEY, PAPER_NOTES_DEFAULT)}
+    text = json.dumps(data, ensure_ascii=False)
+    now = remote_now()
+    sid = hashlib.sha256(f"base{now}{random.random()}".encode()).hexdigest()[:12]
+    rows = [[sid, now, f"{year}年{month}月の医師条件", k, text[i:i + WORK_STATE_CHUNK]]
+            for k, i in enumerate(range(0, max(len(text), 1), WORK_STATE_CHUNK), 1)]
+    try:
+        remote_rewrite(BASE_STATE_SHEETS["history"], rows)   # 1つだけ残す
+        st.session_state["base_state_message"] = ("success", f"今の医師条件（{len(df)}名）を基本の医師条件として登録しました（{now[5:16]}）。")
+    except Exception as e:
+        st.session_state["base_state_message"] = ("error", f"基本の医師条件を登録できませんでした。詳細：{e}")
+
+
+def base_state_ui(year, month):
+    """③の表の下：「⭐ 基本の医師条件」の枠（今の基本の登録日・人数と、登録のボタン）。"""
+    if not remote_is_configured():
+        return
+    st.markdown("<style>.st-key-base_box{border:1.5px solid #9fb0cc;background:#f7f9fc;border-radius:12px;padding:10px 12px 6px}"
+                ".base-badge{display:inline-flex;font-size:.85rem;font-weight:800;color:#3b5b92;background:#fff;border:1.5px solid #3b5b92;"
+                "border-radius:999px;padding:1px 11px}</style>", unsafe_allow_html=True)
+    with st.container(key="base_box"):
+        st.markdown("<span class='base-badge'>⭐ 基本の医師条件</span>", unsafe_allow_html=True)
+        st.caption("ふつうの月の医師条件を「基本」として登録しておくと、特殊な月のあとでも、①の引き継ぎで「基本」から始められます。")
+        msg = st.session_state.pop("base_state_message", None)
+        if st.session_state.get("remote_admin_ok"):
+            at, data = base_state_info()
+            if data:
+                n = len(parse_staff_csv(str(data["staff_csv"]).encode("utf-8")))
+                st.markdown(f"今の基本：**{str(at)[5:16]} に登録（{n}名）**")
+            else:
+                st.markdown("今の基本：**まだ登録されていません**")
+        label = "⭐ 今の医師条件を基本として登録する"
+        box = st.popover(label) if hasattr(st, "popover") else st.expander(label, expanded=False)
+        with box:
+            if admin_logged_in("base_state_pw"):
+                st.caption(f"③の表の今の医師条件（{year}年{month}月）を、基本の医師条件にします。前の基本と置き換わります。"
+                           "NG日・希望日・コメントは入りません（グループの設定は入ります）。")
+                st.button("基本として登録する", key="base_state_do", type="primary", on_click=base_state_register, args=(year, month))
+            else:
+                st.caption("登録には管理用パスワードが必要です。")
+        st.caption("先生が入れ替わったときや、ふつうの月の条件が変わったときは、登録し直してください。")
+        if msg:
+            (st.success if msg[0] == "success" else st.error)(msg[1])
+
+
+def carry_over_from(year, month, source, prev_at, prev_data):
+    """
+    医師条件の引き継ぎ（ボタンのコールバックの中身。通常版・期間指定版で共通）。
+    source が "base" なら基本の医師条件から、そうでなければ前月などの途中保存（prev_data）から医師条件を読む。
+    年間の当直回数は、どちらでも途中保存（prev_data）と期間指定版の途中保存から引き継ぐ。
+    """
+    if source == "base":
+        saved_at, data = base_state_info()
+        what = "基本の医師条件"
+    else:
+        saved_at, data = prev_at, prev_data
+        what = f"{(data or {}).get('year')}年{(data or {}).get('month')}月の医師条件"
     if not data or not data.get("staff_csv"):
-        st.session_state["carry_over_message"] = ("error", "引き継げる医師条件が見つかりませんでした。先に「💾 作業を途中保存する」で保存してください。")
+        st.session_state["carry_over_message"] = ("error", "引き継げる医師条件が見つかりませんでした。先に「💾 作業を途中保存する」で保存してください。"
+                                                  if source != "base" else "基本の医師条件が登録されていません。")
         return
     df = parse_staff_csv(str(data["staff_csv"]).encode("utf-8"))
     for col in (NG_COLUMN, REQUEST_COLUMN):
@@ -3291,18 +3373,54 @@ def carry_over_staff(year, month):
     if data.get("paper_notes") is not None:   # 紙で配る用紙の注意書きも引き継ぐ
         st.session_state[PAPER_NOTES_KEY] = str(data["paper_notes"])
         st.session_state.pop("paper_form_notes_edit", None)
-    # 年間の当直回数も引き継ぐ（期間指定版で途中保存した分も合わせる。期間指定版の医師条件は使わない）
-    annual_done = carry_over_annual(state, data.get("annual"), latest_period_annual())
+    # 年間の当直回数も引き継ぐ（途中保存の分と、期間指定版で途中保存した分を合わせる。期間指定版の医師条件は使わない）
+    annual_done = carry_over_annual(state, (prev_data or {}).get("annual"), latest_period_annual())
     st.session_state["restored_state"] = state
     st.session_state["uploader_gen"] = st.session_state.get("uploader_gen", 0) + 1
     st.session_state.pop("last_uploaded_file_id", None)
     st.session_state["carry_over_gen"] = st.session_state.get("carry_over_gen", 0) + 1   # 小さな枠を閉じる
-    st.session_state["staff_source_label"] = f"{data.get('year')}年{data.get('month')}月の医師条件（引き継ぎ）から"
+    st.session_state["staff_source_label"] = ("基本の医師条件から" if source == "base"
+                                              else f"{data.get('year')}年{data.get('month')}月の医師条件（引き継ぎ）から")
     st.session_state.pop("staff_added_names", None)
+    when = f"{str(saved_at)[5:16]} に登録した" if source == "base" else f"{saved_at} に途中保存した"
     st.session_state["carry_over_message"] = (
-        "success", f"{saved_at} に途中保存した{data.get('year')}年{data.get('month')}月の医師条件（{len(df)}名）を引き継ぎました。"
+        "success", f"{when}{what}（{len(df)}名）を引き継ぎました。"
                    + ("年間の当直回数も引き継ぎました。" if annual_done else "")
                    + "NG日・希望日・先生のコメントは空にしてあります。")
+
+
+def carry_over_staff(year, month, source="prev"):
+    """
+    途中保存してある医師条件（回数・間隔・翌日PM duty・備考など）を、今の年月に引き継ぐ（ボタンのコールバック）。
+    source="base" なら基本の医師条件から。月ごとに変わる NG日・希望日・先生のコメントは空にする。
+    """
+    prev_at, prev_data = work_state_for_carry(year, month)
+    carry_over_from(year, month, source, prev_at, prev_data)
+
+
+def carry_source_ui(prev_at, prev_data, year, month, key):
+    """
+    引き継ぎの小さな枠の中：「どこから引き継ぎますか」（前月などの途中保存・⭐ 基本の医師条件）。
+    戻り値："prev" か "base"（どちらもなければ None）
+    """
+    base_at, base_data = base_state_info()
+    opts = {}
+    if prev_data and prev_data.get("staff_csv"):
+        ym = (int(prev_data.get("year", 0)), int(prev_data.get("month", 0)))
+        prev_ym = (year, month - 1) if month > 1 else (year - 1, 12)
+        name = f"前月（{ym[1]}月）の途中保存" if ym == prev_ym else f"{ym[0]}年{ym[1]}月の途中保存"
+        n = len(parse_staff_csv(str(prev_data["staff_csv"]).encode("utf-8")))
+        opts["prev"] = (name, f"{str(prev_at)[5:16]} に保存・{n}名")
+    if base_data:
+        n = len(parse_staff_csv(str(base_data["staff_csv"]).encode("utf-8")))
+        opts["base"] = ("⭐ 基本の医師条件", f"{str(base_at)[5:16]} に登録・{n}名")
+    if not opts:
+        return None
+    keys = list(opts)
+    pick = st.radio("どこから引き継ぎますか", keys, key=key, format_func=lambda k: f"{opts[k][0]}（{opts[k][1]}）")
+    if "base" not in opts:
+        st.caption("基本の医師条件はまだ登録されていません（③の表の下の「⭐ 基本の医師条件」で登録できます）。")
+    return pick
 
 
 # ==========================================
@@ -7866,7 +7984,7 @@ def manual_page():
                        tip="確定当直に入れるのは、ふつうは<b>前月</b>の掲示用Excelです。", optional=True)
             + _ug_band("👩‍⚕️ 先生ごとの条件（NG日・回数など）")
             + _ug_step(1, "以前の医師条件の取り込み・医師の追加（外す）", "",
-                       ["<b>方法1</b>：新しい月なら<b>「📋 前月の医師条件を引き継ぐ」</b>を押します。前月の途中保存の医師条件（回数・間隔・翌日PM duty・グループ・多め希望・備考など）が入り、NG日・希望日・コメントは空になります。年間の当直回数も一緒に引き継ぎます（期間指定版で途中保存した分も合わせます。期間指定版の医師条件は引き継ぎません）。",
+                       ["<b>方法1</b>：新しい月なら<b>「📋 前月の医師条件を引き継ぐ」</b>を押します。前月の途中保存の医師条件（回数・間隔・翌日PM duty・グループ・多め希望・備考など）が入り、NG日・希望日・コメントは空になります。年間の当直回数も一緒に引き継ぎます（期間指定版で途中保存した分も合わせます。期間指定版の医師条件は引き継ぎません）。前月が特殊な月だったときは、引き継ぐ元に「⭐ 基本の医師条件」を選べます（基本は③の表の下の「⭐ 基本の医師条件」で、ふつうの月に登録しておきます）。",
                         "<b>方法2</b>：手元のExcel（ひな形は「📥 ひな形（Excel）をダウンロード」）を、緑の点線の枠にドラッグ＆ドロップします。NG日・希望日が入っているときは「今月の分として使う」か「空にする」かを選びます（前月のファイルなら「空にする」）。",
                         "「今の名簿」と「読み込んだ医師条件」（見るだけの表）で、正しく読み込めたかを確認します。",
                         "新しく来た先生は<b>「➕ 先生を追加する」</b>（名前・入れる位置・条件のもと）、いなくなった先生は<b>「➖ 先生を外す」</b>で直します。"])
@@ -7997,6 +8115,9 @@ def manual_page():
             "名前は医師条件と同じ書き方にしてください（2人なら「、」で区切る）。仮の当直案を作っている間は、途中保存しないでください。</dd>"
             "<dt>当直の交代を、年間の当直回数に反映したい</dt><dd>手直しした掲示用Excelを読み込むと、その月の分が置き換わります。"
             "直す前の同じ月のExcelと一緒には読み込まないでください（どちらが使われるか分からなくなります）。月の全部の日が入ったExcelを読み込んでください。</dd>"
+            "<dt>前月が特殊な勤務の月で、その医師条件を引き継ぎたくない</dt><dd>ふつうの月に、③の表の下の「⭐ 今の医師条件を基本として登録する」で基本を登録しておきます。"
+            "引き継ぐときに「どこから引き継ぎますか」で「⭐ 基本の医師条件」を選びます。年間の当直回数は、どちらを選んでも途中保存から引き継ぎます。"
+            "先生が入れ替わったら、基本も登録し直してください。</dd>"
             "<dt>確定当直に掲示用Excelを読み込んだら、作る月の分まで入った</dt><dd>作る月（または期間）の掲示用Excelを読み込んでいないか確認してください。確定当直に入れるのは、ふつうは前月の掲示用Excelです。</dd>"
             "<dt>アプリが起動しない・エラーが出る</dt><dd>表示されたエラーの内容を控えて、管理担当者に連絡してください。</dd></dl>")
 
@@ -8498,8 +8619,10 @@ with staff_box_roster:
                     _co_ym = (int(_co_data.get("year", 0)), int(_co_data.get("month", 0)))
                     _co_prev = (year, month - 1) if month > 1 else (year - 1, 12)
                     _co_name = f"前月（{_co_ym[1]}月）" if _co_ym == _co_prev else f"{_co_ym[0]}年{_co_ym[1]}月"
+                if base_state_info()[1]:
+                    _co_name = "前月か基本"   # 基本の医師条件があるときは、引き継ぐ元を選べる
             _co_label = f"📋 {_co_name}の医師条件を引き継ぐ" + "\u200b" * st.session_state.get("carry_over_gen", 0)
-            st.caption("「💾 作業を途中保存する」で保存した医師条件（回数・勤務間隔・翌日PM duty・備考など）を読み込みます。前月分の保存があればその最新、なければいちばん新しい保存を使います。NG日・希望日・先生のコメントは空になります。")
+            st.caption("「💾 作業を途中保存する」で保存した医師条件（回数・勤務間隔・翌日PM duty・備考など）、または「⭐ 基本の医師条件」を読み込みます。前月分の保存があればその最新、なければいちばん新しい保存を使います。NG日・希望日・先生のコメントは空になります。")
             _co_act = st.container(key="carry_act")   # ボタンを入れる白い枠（方法2のドロップ枠と下でそろえる）
             with _co_act:
                 _co_box = st.popover(_co_label) if hasattr(st, "popover") else st.expander(_co_label, expanded=False)
@@ -8508,15 +8631,16 @@ with staff_box_roster:
             with _co_box:
                 if admin_logged_in("carry_over_pw"):
                     _co_at, _co_data = work_state_for_carry(year, month)
-                    if _co_data and _co_data.get("staff_csv"):
-                        st.write(f"途中保存：**{_co_at}**（{_co_data.get('year')}年{_co_data.get('month')}月の作業）")
+                    _co_src = carry_source_ui(_co_at, _co_data, year, month, "carry_src")
+                    if _co_src:
                         st.caption(f"この医師条件（先生の名前・回数・勤務間隔・翌日PM duty・希望優先度・備考など）を、{year}年{month}月用に引き継ぎます。"
-                                   "月ごとに変わる NG日・希望日・先生からのコメントは空になります。今の画面の医師条件は置き換わります。")
-                        if (int(_co_data.get("year", 0)), int(_co_data.get("month", 0))) == (year, month):
+                                   "月ごとに変わる NG日・希望日・先生からのコメントは空になります。今の画面の医師条件は置き換わります。"
+                                   "年間の当直回数は、どちらを選んでも途中保存から引き継ぎます。")
+                        if _co_src == "prev" and (int(_co_data.get("year", 0)), int(_co_data.get("month", 0))) == (year, month):
                             st.warning(f"途中保存は{year}年{month}月（今選んでいる月と同じ）の作業です。NG日なども含めて続きから作業する場合は、"
                                        "上の帯の「📂 前回の作業の続きから始める」を使ってください。")
                         st.button(f"{year}年{month}月用に医師条件を引き継ぐ", key="carry_over_do", type="primary",
-                                  on_click=carry_over_staff, args=(year, month))
+                                  on_click=carry_over_staff, args=(year, month, _co_src))
                     else:
                         st.caption("まだ途中保存された医師条件がありません。上の帯の「💾 作業を途中保存する」で保存すると、翌月に引き継げます。")
                 else:
@@ -8699,6 +8823,7 @@ with staff_box_cond:
         with st.expander(f"📝 備考の全文を見る（{len(_notes)}名）", expanded=False):
             # st.table は長い文章を折り返して全部表示する
             st.table(pd.DataFrame(_notes, columns=["先生の名前", "備考"]).set_index("先生の名前"))
+    base_state_ui(year, month)   # ⭐ 基本の医師条件（ふつうの月の医師条件を登録しておく）
     staff_df, staff_input_errors = validate_staff_inputs(staff_df, year, month)
     staff_df_calc = apply_group_rules(staff_df, group_rules)   # 計算用：グループの×の枠は上限0、△の枠は「できれば入れない」
     group_orphan_notice(staff_df, group_rules)   # 消したグループに入っている先生がいれば知らせる
