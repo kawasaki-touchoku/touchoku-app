@@ -1450,12 +1450,29 @@ def matrix_legend_html(alerts=None):
     legend.append('<span><i style="background:#ffd2a1;color:#7a3a00">3</i>NG人数の行：その日にNGの先生の数（翌日PM dutyで宿直を外す先生・薄紫のマスの先生を含む）。休日は上＝日直NG・下＝宿直NGの人数</span>')
     if count_alert_text(alerts):
         legend.append('<span><i style="color:#c0392b;background:#ffd8d8;border-color:#e03131">⚠</i>右端の赤いマス：' + count_alert_text(alerts) + '</span>')
+    legend.append('<span><i style="background:linear-gradient(90deg,#fff1c2 0 33%,#d6f0e6 33% 66%,#dbe9fb 66%)">&nbsp;</i>'
+                  '名前とグループの列の色：グループごとの色（グループの設定の上から順。グループが空欄の先生は白）</span>')
     _gd = (MATRIX_COUNT_ALERTS if alerts is None else alerts).get('group_diff') or 0
     if _gd:
         legend.append('<span><i style="color:#a14d00;background:#ffe6cc;border-color:#e8892a;border-radius:999px">▲+1</i><i style="color:#1d4f8a;background:#dcebfb;border-color:#4a8bd6;border-radius:999px">▼−1</i>'
                       f'右端の「中央値との差」：同じグループ（3人以上）の合計の回数の中央値より、{_gd}回以上多い（▲）・少ない（▼）先生</span>')
     legend.append('</div>')
     return "".join(legend)
+
+
+# 医師別の当直一覧：名前とグループの列を、グループごとにうすく色分けする（グループの設定の上から順。当直の色とまぎれない、うすい色）
+GROUP_ROW_COLORS = ["#fff1c2", "#d6f0e6", "#dbe9fb", "#fbe1ea", "#fde5cf", "#d8f1f6", "#ece6da"]
+
+
+def group_row_colors(rows):
+    """グループの名前 → 色。グループの設定の順（設定にないグループは、表に出てくる順にそのあと）。"""
+    try:
+        names = doc_group_names()
+    except Exception:
+        names = []
+    present = list(dict.fromkeys(r.get('group') for r in rows if r.get('group')))
+    order = [g for g in names if g in present] + [g for g in present if g not in names]
+    return {g: GROUP_ROW_COLORS[i % len(GROUP_ROW_COLORS)] for i, g in enumerate(order)}
 
 
 def group_diff_cell(row):
@@ -1575,6 +1592,7 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
     has_group = any(row.get('group') for row in rows)   # グループの設定がある先生がいれば、名前の右に「グループ」の列を出す
     gcol_th = '<th class="gp">グループ</th>' if has_group else ''
     gcol_td = '<td class="gp"></td>' if has_group else ''
+    gcolors = group_row_colors(rows) if has_group else {}
     show_gd = has_group and bool((MATRIX_COUNT_ALERTS if alerts is None else alerts).get('group_diff'))   # 右端に「中央値との差」の列を出す
     n_sum = len(MATRIX_COUNT_COLUMNS) + (1 if show_gd else 0)
     head = [f'<tr><th class="nm">名前</th>{gcol_th}<th class="pmcol">翌日<br>PM duty</th><th class="memo">メモ</th>']
@@ -1608,8 +1626,9 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
         # グループの最初の行には、そのグループの中央値を小さく出す（比べるグループだけ）
         g_first = idx == 0 or row.get('group', '') != rows[idx - 1].get('group', '')
         g_mid = f'<b>中央値{row["gmid"]:g}回</b>' if show_gd and g_first and row.get('gmid') is not None else ''
-        gtd = f'<td class="gp" title="{html_escape(row.get("group", ""))}">{html_escape(row.get("group", ""))}{g_mid}</td>' if has_group else ''
-        tr = [f'<tr{gsep}><td class="nm">{html_escape(row["name"])}</td>{gtd}<td class="pmcol">{html_escape(row["pm_duty"])}</td>{memo_cell_html(row, tip_up)}']
+        gst = f' style="background-color:{gcolors[row["group"]]}"' if row.get('group') in gcolors else ''   # グループの色（名前とグループの列だけ）
+        gtd = f'<td class="gp"{gst} title="{html_escape(row.get("group", ""))}">{html_escape(row.get("group", ""))}{g_mid}</td>' if has_group else ''
+        tr = [f'<tr{gsep}><td class="nm"{gst}>{html_escape(row["name"])}</td>{gtd}<td class="pmcol">{html_escape(row["pm_duty"])}</td>{memo_cell_html(row, tip_up)}']
         for info, cell in zip(days, row['cells']):
             col = f'c{info["day"]}'   # 列（日付）ごとの印。カーソルを合わせた列を色付けするのに使う
             gap_class = ' gap' if cell.get('gap') else ''
