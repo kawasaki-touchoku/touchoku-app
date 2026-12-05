@@ -1787,7 +1787,8 @@ if len(staff_df) > 0:
                     ".st-key-alert_box [data-testid='stNumberInput'] input{padding-left:.6rem}</style>", unsafe_allow_html=True)
         with st.container(key="alert_box"):
             st.markdown("<div class='alert-h'>⚠ アラートの基準（回数が多い枠を赤く表示）</div>"
-                        "<div class='alert-d'>医師別の当直一覧の右端の回数が、この数以上になった枠を赤く囲みます。0にした項目はアラートを出しません。</div>",
+                        "<div class='alert-d'>医師別の当直一覧の右端の回数が、この数以上になった枠を赤く囲みます。"
+                        "「グループ内の差」は、同じグループのふつうの回数より、この数以上多い・少ない先生の「合計」に▲▼をつけます。0にした項目はアラートを出しません。</div>",
                         unsafe_allow_html=True)
             _spec = [1] * len(MATRIX_COUNT_ALERTS) + [0.5, 1.2]
             try:
@@ -1797,12 +1798,13 @@ if len(staff_df) > 0:
             for _col, _k in zip(_acols, MATRIX_COUNT_ALERTS):
                 _col.number_input(f"{MATRIX_ALERT_LABELS[_k]}（回以上）", min_value=0, max_value=31, step=1, key=f"alert_{_k}")
             _acols[-1].button("初期設定に戻す", key="alert_reset", on_click=_reset_alerts,
-                              help="宿直4回以上・休日3回以上に戻します（ほかは0＝アラートなし）")
+                              help="宿直4回以上・休日3回以上・グループ内の差2回以上に戻します（ほかは0＝アラートなし）")
         alert_limits = {_k: int(st.session_state.get(f"alert_{_k}", _v) or 0) for _k, _v in MATRIX_COUNT_ALERTS.items()}
         _alerts = count_alert_messages(matrix_rows, alert_limits)
+        _gnotes = annotate_group_diff(matrix_rows, staff_df, alert_limits.get('group_diff', 0))   # 同じグループの中で多い・少ない先生
         # 計算結果のまとめ（不足・注意事項・当直回数のアラート）は、作成ボタンの下の1か所にまとめて出す
         with result_notice_container:
-            show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts)
+            show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts, _gnotes)
         st.markdown(duty_matrix_html(matrix_days, matrix_rows, year, month, alert_limits), unsafe_allow_html=True)
         try:
             # 上下の帯の赤いボタン（途中保存・当直案を作成）と見分けやすいよう、Excelらしい緑にする

@@ -1291,8 +1291,73 @@ def shortage_total(days):
 
 
 # 当直が多すぎる先生を目立たせる基準（この回数以上でアラート。0はアラートなし）。画面で変えられる
-MATRIX_COUNT_ALERTS = {'night': 4, 'day': 0, 'ward': 0, 'outpatient': 0, 'weekday': 0, 'holiday': 3}
-MATRIX_ALERT_LABELS = {'night': '宿直', 'day': '日直', 'ward': '病棟', 'outpatient': '外来', 'weekday': '平日', 'holiday': '休日', 'total': '合計'}
+MATRIX_COUNT_ALERTS = {'night': 4, 'day': 0, 'ward': 0, 'outpatient': 0, 'weekday': 0, 'holiday': 3, 'group_diff': 2}
+MATRIX_ALERT_LABELS = {'night': '宿直', 'day': '日直', 'ward': '病棟', 'outpatient': '外来', 'weekday': '平日', 'holiday': '休日', 'total': '合計',
+                       'group_diff': 'グループ内の差'}
+GROUP_DIFF_MIN_MEMBERS = 3   # グループの中で比べるのは、3人以上のグループだけ（2人では「ふつう」が決まらない）
+GROUP_DIFF_NG_GAP = 5        # NGの日数が、グループのふつうよりこの日数以上ちがうとき、理由として出す
+
+
+def annotate_group_diff(rows, staff_df, limit):
+    """
+    同じグループの中で、合計の回数が「ふつうの回数」（そのグループの真ん中の回数）より limit 回以上多い・少ない先生に印をつける。
+    rows（医師別の当直一覧の行）に 'group' と、印がつく先生には 'gdiff'＝(ふつうの回数, 差, 理由) を入れる。
+    戻り値：計算結果のまとめに出す文（グループごとに1行）。limit が0ならアラートなし（グループの列は出す）。
+    """
+    import statistics
+    info = {}
+    if staff_df is not None and "先生の名前" in staff_df.columns:
+        for _, r in staff_df.iterrows():
+            info[str(r["先生の名前"])] = r
+    for row in rows:
+        r = info.get(row["name"])
+        row["group"] = doc_group_of(r.get(DOC_GROUP_COLUMN, "")) if r is not None and DOC_GROUP_COLUMN in staff_df.columns else ""
+        row.pop("gdiff", None)
+        row["ng_days"] = sum(1 for c in row.get("cells", []) if not c.get("gap") and (
+            c.get("type") == "ng" or (c.get("type") in ("half", "pmhalf") and "×" in (c.get("top", "") + c.get("bottom", "")))))
+    if not limit:
+        return []
+    notes = []
+    groups = list(dict.fromkeys(row["group"] for row in rows if row["group"]))
+    for g in groups:
+        members = [row for row in rows if row["group"] == g]
+        if len(members) < GROUP_DIFF_MIN_MEMBERS:
+            continue
+        mid = statistics.median(row["total"] for row in members)
+        ng_mid = statistics.median(row["ng_days"] for row in members)
+        hits = []
+        for row in members:
+            diff = row["total"] - mid
+            if abs(diff) < limit:
+                continue
+            r = info.get(row["name"])
+            reason = []
+            def num(col):
+                try:
+                    return int(float(r.get(col)))
+                except (TypeError, ValueError):
+                    return 0
+            if diff < 0:
+                if r is not None and num("月上限") < mid:
+                    reason.append(f"月上限{num('月上限')}回")
+                if row["ng_days"] - ng_mid >= GROUP_DIFF_NG_GAP:
+                    reason.append(f"NGの日が多い（{row['ng_days']}日）")
+            else:
+                if r is not None and num("月下限") > mid:
+                    reason.append(f"月下限{num('月下限')}回")
+                if ng_mid - row["ng_days"] >= GROUP_DIFF_NG_GAP:
+                    reason.append(f"NGの日が少ない（{row['ng_days']}日）")
+            row["gdiff"] = (mid, diff, "・".join(reason))
+            hits.append(row)
+        if hits:
+            fmt = lambda v: f"{v:g}"
+            parts = []
+            for row in sorted(hits, key=lambda x: -x["gdiff"][1]):
+                _, diff, why = row["gdiff"]
+                parts.append(f":{'orange' if diff > 0 else 'blue'}[**{row['name']} {row['total']}回（{'+' if diff > 0 else '−'}{fmt(abs(diff))}）**]"
+                             + (f"…{why}" if why else ""))
+            notes.append(f"{g}（ふつう{fmt(mid)}回）：" + "、".join(parts))
+    return notes
 
 
 def count_is_alert(key, value, alerts=None):
@@ -1382,8 +1447,22 @@ def matrix_legend_html(alerts=None):
     legend.append('<span><i style="background:#ffd2a1;color:#7a3a00">3</i>NG人数の行：その日にNGの先生の数（翌日PM dutyで宿直を外す先生・薄紫のマスの先生を含む）。休日は上＝日直NG・下＝宿直NGの人数</span>')
     if count_alert_text(alerts):
         legend.append('<span><i style="color:#c0392b;background:#ffd8d8;border-color:#e03131">⚠</i>右端の赤いマス：' + count_alert_text(alerts) + '</span>')
+    _gd = (MATRIX_COUNT_ALERTS if alerts is None else alerts).get('group_diff') or 0
+    if _gd:
+        legend.append('<span><i style="color:#c25400;background:#ffe6cc;border-color:#e8892a">▲</i><i style="color:#1d5fa8;background:#dcebfb;border-color:#4a8bd6">▼</i>'
+                      f'「合計」の印：同じグループの「ふつうの回数」（真ん中の回数）より{_gd}回以上多い（▲）・少ない（▼）先生（3人以上のグループだけ）</span>')
     legend.append('</div>')
     return "".join(legend)
+
+
+def group_diff_cell(row, key):
+    """「合計」のマス：同じグループの中で多い（▲オレンジ）・少ない（▼青）先生。カーソルを合わせると、ふつうの回数と理由が出る。"""
+    mid, diff, why = row['gdiff']
+    up = diff > 0
+    tip = (f"グループ「{row.get('group', '')}」のふつうの回数（{mid:g}回）より{abs(diff):g}回{'多い' if up else '少ない'}"
+           + (f"（{why}）" if why else ""))
+    return (f'<td class="sum {"ghi" if up else "glo"}" style="{count_cell_css(key, False)}background:{"#ffe6cc" if up else "#dcebfb"}" '
+            f'title="{html_escape(tip)}">{row[key]}<span class="mk">{"▲+" if up else "▼−"}{abs(diff):g}</span></td>')
 
 
 def duty_matrix_html(days, rows, year, month, alerts=None):
@@ -1441,6 +1520,12 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
 .dm tr.short td.nm{color:#c0392b}
 .dm th.miss{background:#fde2e0}
 .dm .sum{padding:0 6px;font-weight:700;min-width:34px}
+.dm .gp{font-size:10.5px;color:#6a7686;font-weight:600;text-align:left;padding:0 6px;white-space:nowrap;max-width:90px;overflow:hidden;text-overflow:ellipsis}
+.dm tr.gsep td{border-top:2px solid #9aa4b2}
+.dm td.ghi{box-shadow:inset 0 0 0 2px #e8892a;color:#8a4b00;font-weight:800}
+.dm td.glo{box-shadow:inset 0 0 0 2px #4a8bd6;color:#1d4f8a;font-weight:800}
+.dm td.ghi,.dm td.glo{white-space:nowrap}
+.dm td.ghi .mk{color:#c25400;font-size:10px;margin-left:2px}.dm td.glo .mk{color:#1d5fa8;font-size:10px;margin-left:2px}
 .dm .memo{min-width:40px;width:60px;text-align:left;padding:0 4px;font-size:11px;vertical-align:middle;position:relative}
 .dm thead th.memo{text-align:center;font-size:12px}
 .dm .memo details summary{cursor:pointer;list-style:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:56px;color:#425268}
@@ -1460,7 +1545,10 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
 </style>"""
     legend = [matrix_legend_html(alerts)]
 
-    head = ['<tr><th class="nm">名前</th><th class="pmcol">翌日<br>PM duty</th><th class="memo">メモ</th>']
+    has_group = any(row.get('group') for row in rows)   # グループの設定がある先生がいれば、名前の右に「グループ」の列を出す
+    gcol_th = '<th class="gp">グループ</th>' if has_group else ''
+    gcol_td = '<td class="gp"></td>' if has_group else ''
+    head = [f'<tr><th class="nm">名前</th>{gcol_th}<th class="pmcol">翌日<br>PM duty</th><th class="memo">メモ</th>']
     for info in days:
         miss_class = ' class="miss"' if info['shortage'] else ''
         miss_class = f' class="c{info["day"]}{" miss" if info["shortage"] else ""}"'
@@ -1470,7 +1558,7 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
     body = []
     # 日ごとのNG人数（翌日PM dutyを含む）。多い日ほど濃い色にする
     n_doctors = max(len(rows), 1)
-    ng_tr = ['<tr class="ngcount"><td class="nm" colspan="3" style="background:#ffe2c2;color:#7a3a00;font-weight:800">NG人数（翌日PM duty含む）</td>']
+    ng_tr = [f'<tr class="ngcount"><td class="nm" colspan="{4 if has_group else 3}" style="background:#ffe2c2;color:#7a3a00;font-weight:800">NG人数（翌日PM duty含む）</td>']
     def ng_bg(cnt):
         ratio = cnt / n_doctors
         return '#ffffff' if ratio == 0 else ('#ffefdc' if ratio < 0.25 else ('#ffd2a1' if ratio < 0.5 else '#ffad5c'))
@@ -1486,7 +1574,9 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
     body.append(''.join(ng_tr))
     for idx, row in enumerate(rows):
         tip_up = idx >= max(len(rows) - 6, 6)
-        tr = [f'<tr><td class="nm">{html_escape(row["name"])}</td><td class="pmcol">{html_escape(row["pm_duty"])}</td>{memo_cell_html(row, tip_up)}']
+        gsep = ' class="gsep"' if has_group and idx > 0 and row.get('group', '') != rows[idx - 1].get('group', '') else ''   # グループの境目に太い線
+        gtd = f'<td class="gp" title="{html_escape(row.get("group", ""))}">{html_escape(row.get("group", ""))}</td>' if has_group else ''
+        tr = [f'<tr{gsep}><td class="nm">{html_escape(row["name"])}</td>{gtd}<td class="pmcol">{html_escape(row["pm_duty"])}</td>{memo_cell_html(row, tip_up)}']
         for info, cell in zip(days, row['cells']):
             col = f'c{info["day"]}'   # 列（日付）ごとの印。カーソルを合わせた列を色付けするのに使う
             gap_class = ' gap' if cell.get('gap') else ''
@@ -1509,13 +1599,14 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
         tr.append(''.join(
             (f'<td class="sum" style="{count_cell_css(key, False)}background:#ffd8d8;color:#c0392b;font-weight:800;box-shadow:inset 0 0 0 2px #e03131" '
              f'title="{MATRIX_ALERT_LABELS[key]}が{(alerts or MATRIX_COUNT_ALERTS).get(key)}回以上です">⚠{row[key]}</td>')
-            if count_is_alert(key, row[key], alerts) else f'<td class="sum" style="{count_cell_css(key, False)}">{row[key]}</td>'
+            if count_is_alert(key, row[key], alerts) else
+            (group_diff_cell(row, key) if key == 'total' and row.get('gdiff') else f'<td class="sum" style="{count_cell_css(key, False)}">{row[key]}</td>')
             for key, _ in MATRIX_COUNT_COLUMNS) + '</tr>')
         body.append(''.join(tr))
     # 当直が決まっていない枠：枠ごとに1行、その枠の色で表示
     for k, (slot, j) in enumerate(shortage_lines(days)):
         first = ' first' if k == 0 else ''
-        tr = [f'<tr class="short{first}"><td class="nm">⚠️ 未決定</td><td></td><td></td>']
+        tr = [f'<tr class="short{first}"><td class="nm">⚠️ 未決定</td>{gcol_td}<td></td><td></td>']
         bg, fg = MATRIX_SHIFT_COLORS[slot]
         slot_total = 0
         for info in days:
@@ -2721,7 +2812,7 @@ def show_input_errors(messages):
     st.dataframe(pd.DataFrame({"修正が必要な項目": messages}), hide_index=True, use_container_width=True)
 
 
-def show_schedule_notice(result, messages, alerts=None):
+def show_schedule_notice(result, messages, alerts=None, group_notes=None):
     messages = list(dict.fromkeys(str(m).strip() for m in messages if str(m).strip()))
     shortage_rows = []
     if result is not None:
@@ -2746,13 +2837,18 @@ def show_schedule_notice(result, messages, alerts=None):
             continue
         details.append(message)
     alerts = alerts or []
-    if details or result is None or shortage_rows or alerts:
+    group_notes = group_notes or []
+    if details or result is None or shortage_rows or alerts or group_notes:
         with st.container(border=True):
             st.markdown("**計算状況・条件の注意事項と対処方法**")
             if alerts:
                 # 当直回数のアラートも、計算の注意事項と同じ枠にまとめて出す
                 st.markdown("🔴 **当直が多い先生がいます**（医師別の当直一覧の右端の赤い枠。基準は表のすぐ上の「⚠ アラートの基準」で変えられます）")
                 st.markdown("\n".join("- " + a for a in alerts))
+            if group_notes:
+                # 同じグループの中で、合計の回数が多い・少ない先生
+                st.markdown("👥 **同じグループの中で、合計の回数が多い・少ない先生がいます**（医師別の当直一覧の「合計」の▲▼。基準は「⚠ アラートの基準」の「グループ内の差」で変えられます）")
+                st.markdown("\n".join("- " + a for a in group_notes))
             for message in details:
                 st.markdown(message)
             if result is None or shortage_rows:
@@ -8375,7 +8471,9 @@ def manual_page():
         _ug("<div class='lead'>結果は、作成ボタンを押すと次の順に出ます。ダウンロードのボタンは、それぞれの表のすぐ下にあります。</div>"
             + _ug_band("🗓️ 医師別の当直一覧")
             + "<div class='part'><div class='pt'>⚠ アラートの基準</div><ul><li>表のすぐ上で、右端の回数がこの数以上になった枠を赤く囲む基準を決めます"
-              "（初期設定は宿直4回以上・休日3回以上。0にした項目はアラートなし）。</li></ul></div>"
+              "（初期設定は宿直4回以上・休日3回以上。0にした項目はアラートなし）。</li>"
+              "<li>「グループ内の差」：同じグループ（3人以上）の中で、合計の回数がふつう（真ん中の回数）より、この数以上多い先生に▲、少ない先生に▼を「合計」のマスにつけます"
+              "（初期設定は2回）。NGの日が多いなど、理由が分かるときは計算結果のまとめに出ます。</li></ul></div>"
             + "<div class='part'><div class='pt'>表の見方（表のすぐ上の凡例と同じ）</div>" + MATRIX_LEGEND_CSS + matrix_legend_html()
             + "<ul><li><b>右端の回数</b>：病棟・外来／宿直・日直／平日・休日／合計。</li>"
               "<li>マスにカーソルを合わせると、その先生の行と、その日の列がオレンジの線で囲まれます。</li></ul></div>"
@@ -9668,7 +9766,8 @@ if len(staff_df) > 0:
                     ".st-key-alert_box [data-testid='stNumberInput'] input{padding-left:.6rem}</style>", unsafe_allow_html=True)
         with st.container(key="alert_box"):
             st.markdown("<div class='alert-h'>⚠ アラートの基準（回数が多い枠を赤く表示）</div>"
-                        "<div class='alert-d'>医師別の当直一覧の右端の回数が、この数以上になった枠を赤く囲みます。0にした項目はアラートを出しません。</div>",
+                        "<div class='alert-d'>医師別の当直一覧の右端の回数が、この数以上になった枠を赤く囲みます。"
+                        "「グループ内の差」は、同じグループのふつうの回数より、この数以上多い・少ない先生の「合計」に▲▼をつけます。0にした項目はアラートを出しません。</div>",
                         unsafe_allow_html=True)
             _spec = [1] * len(MATRIX_COUNT_ALERTS) + [0.5, 1.2]
             try:
@@ -9678,12 +9777,13 @@ if len(staff_df) > 0:
             for _col, _k in zip(_acols, MATRIX_COUNT_ALERTS):
                 _col.number_input(f"{MATRIX_ALERT_LABELS[_k]}（回以上）", min_value=0, max_value=31, step=1, key=f"alert_{_k}")
             _acols[-1].button("初期設定に戻す", key="alert_reset", on_click=_reset_alerts,
-                              help="宿直4回以上・休日3回以上に戻します（ほかは0＝アラートなし）")
+                              help="宿直4回以上・休日3回以上・グループ内の差2回以上に戻します（ほかは0＝アラートなし）")
         alert_limits = {_k: int(st.session_state.get(f"alert_{_k}", _v) or 0) for _k, _v in MATRIX_COUNT_ALERTS.items()}
         _alerts = count_alert_messages(matrix_rows, alert_limits)
+        _gnotes = annotate_group_diff(matrix_rows, staff_df, alert_limits.get('group_diff', 0))   # 同じグループの中で多い・少ない先生
         # 計算結果のまとめ（不足・注意事項・当直回数のアラート）は、作成ボタンの下の1か所にまとめて出す
         with result_notice_container:
-            show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts)
+            show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts, _gnotes)
         st.markdown(duty_matrix_html(matrix_days, matrix_rows, year, month, alert_limits), unsafe_allow_html=True)
         try:
             # 上下の帯の赤いボタン（途中保存・当直案を作成）と見分けやすいよう、Excelらしい緑にする
