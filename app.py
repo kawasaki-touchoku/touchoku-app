@@ -2587,6 +2587,7 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
     objective_terms += group_avoid_terms(doctors, days, daily_active_shifts, shifts, staff_df)
     # 枠ごとの上限が空欄の枠は、できれば2回まで（1つの枠に偏らないように）
     objective_terms += soft_cap_terms(model, doctors, days, daily_active_shifts, shifts, soft_caps)
+    objective_terms += slot_repeat_terms(model, doctors, days, daily_active_shifts, shifts)   # なるべくいろいろな枠に
     # 回数の勾配：枠に余裕があるとき、グループごとに回数を多め・少なめにする（対象外のグループは入れない）
     objective_terms += group_level_terms(model, doctors, worked_all, staff_df)
     # 多め希望（病棟/外来・宿直/日直・平日/休日）：希望の種類に寄せる（月の回数は増やさない）
@@ -4002,6 +4003,7 @@ def slot_cap_switch(base, locked=False):
                   on_change=_slot_cap_switch_changed, args=(base,))
         st.caption("通常はなくても大丈夫なことが多いです（担当する枠はグループの設定で決めます）。"
                    "空欄のときは、1つの枠はできるだけ月2回までにします（ほかの先生で埋まらないときだけ3回以上も担当します）。"
+                   "また、月に何回か入る先生は、なるべく別々の枠（例：A宿直とB宿直、A日直と外来日直）に分かれるようにします（多め希望などのほうが先です）。"
                    "先生ごとに、各枠の上限をより個別に決めたいとき（例：外来宿直は月1回まで）に使ってください。")
         if locked:
             # 値が入っているあいだだけ：人数と、全員分を1回で空欄にするボタン（表の上のほうの行に残った値も消せる）
@@ -6093,6 +6095,7 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
     objective_terms += group_avoid_terms(doctors, days, daily_active_shifts, shifts, staff_df)
     # 枠ごとの上限が空欄の枠は、できれば2回まで（1つの枠に偏らないように）
     objective_terms += soft_cap_terms(model, doctors, days, daily_active_shifts, shifts, soft_caps)
+    objective_terms += slot_repeat_terms(model, doctors, days, daily_active_shifts, shifts)   # なるべくいろいろな枠に
     # 回数の勾配：枠に余裕があるとき、グループごとに回数を多め・少なめにする（対象外のグループは入れない）
     objective_terms += group_level_terms(model, doctors, worked_all, staff_df)
     # 多め希望（病棟/外来・宿直/日直・平日/休日）：希望の種類に寄せる（月の回数は増やさない）
@@ -6716,6 +6719,26 @@ def soft_cap_terms(model, doctors, days, daily_active_shifts, shifts, soft_caps)
             excess = model.NewIntVar(0, len(worked), f"soft_cap_{doc}_{s}")
             model.Add(excess >= sum(worked) - SLOT_CAP_SOFT_LIMIT)
             terms.append(-SLOT_CAP_SOFT_PENALTY * excess)
+    return terms
+
+
+SLOT_REPEAT_PENALTY = 20   # 同じ枠の2回目以上1回ごとの減点（いちばん弱い。多め希望の加点〈最大60〉・希望日・休日の偏りなどが先）
+
+
+def slot_repeat_terms(model, doctors, days, daily_active_shifts, shifts):
+    """
+    同じ先生が同じ枠（A宿直・B宿直・外来宿直・A日直・B日直・外来日直）に2回目以上入るごとに、少しだけ減点する。
+    月に何回か入る先生は、なるべくいろいろな枠に分かれる（ほかの決まりや希望で差がないときだけ効く、いちばん弱い好み）。
+    """
+    terms = []
+    for doc in doctors:
+        for s in ALL_SHIFT_TYPES:
+            worked = [shifts[(d, doc, s)] for d in days if s in daily_active_shifts[d] and (d, doc, s) in shifts]
+            if len(worked) <= 1:
+                continue
+            rep = model.NewIntVar(0, len(worked), f"slot_rep_{doc}_{s}")
+            model.Add(rep >= sum(worked) - 1)
+            terms.append(-SLOT_REPEAT_PENALTY * rep)
     return terms
 
 
