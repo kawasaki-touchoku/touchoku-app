@@ -1856,7 +1856,7 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side, GradientFill
     from openpyxl.styles.fills import Stop
-    from openpyxl.formatting.rule import CellIsRule
+    from openpyxl.formatting.rule import CellIsRule, FormulaRule
     from openpyxl.comments import Comment
     from openpyxl.utils import get_column_letter
 
@@ -1888,10 +1888,18 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
                                                             Stop(bottom_color, 0.6), Stop(bottom_color, 1)))
 
     ws.cell(row=1, column=1, value=f"{year}年{month}月分 当直表" if title is None else f"{title} 当直表").font = Font(bold=True, size=14)
-    header_row, first_day_col = 3, 4
+    # 画面と同じく、グループの設定がある先生がいれば、名前の右に「グループ」の列を出し、右端に「中央値との差」の列を出す
+    has_group = any(r.get('group') for r in rows)
+    gcolors = group_row_colors(rows) if has_group else {}
+    gd_limit = ((MATRIX_COUNT_ALERTS if alerts is None else alerts).get('group_diff') or 0) if has_group else 0
+    gcol = 1 if has_group else 0
+    group_col, pm_col, memo_col = 2, 2 + gcol, 3 + gcol
+    header_row, first_day_col = 3, 4 + gcol
     ws.cell(row=header_row, column=1, value='名前')
-    ws.cell(row=header_row, column=2, value='翌日PM duty')
-    ws.cell(row=header_row, column=3, value='メモ')
+    if has_group:
+        ws.cell(row=header_row, column=group_col, value='グループ')
+    ws.cell(row=header_row, column=pm_col, value='翌日PM duty')
+    ws.cell(row=header_row, column=memo_col, value='メモ')
     for i, info in enumerate(days):
         c = ws.cell(row=header_row, column=first_day_col + i, value=f"{info.get('label', info['day'])}\n{info['weekday']}")
         color = MATRIX_HOLIDAY_HEAD if info['kind'] == 'holiday' else (MATRIX_SATURDAY_HEAD if info['kind'] == 'saturday' else '#243247')
@@ -1900,6 +1908,8 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
         c.font = Font(bold=True, color=color.lstrip('#'), size=7.5 if label_len >= 5 else (9 if label_len == 4 else 11))
     sum_col = first_day_col + len(days)
     n_counts = len(MATRIX_COUNT_COLUMNS)
+    gd_col = sum_col + n_counts if gd_limit else None   # 「中央値との差」の列
+    end_col = sum_col + n_counts + (1 if gd_limit else 0)   # 表の右端の次の列
     # 休日の列の目印（回数の式で使う。印刷には出ないよう、この行は隠す）
     flag_row = header_row - 1
     for i, info in enumerate(days):
@@ -1931,7 +1941,9 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
         return f"={c['night']}+{c['day']}"   # total
     for j, (_, label) in enumerate(MATRIX_COUNT_COLUMNS):
         ws.cell(row=header_row, column=sum_col + j, value=label)
-    for col in range(1, sum_col + n_counts):
+    if gd_col:
+        ws.cell(row=header_row, column=gd_col, value='中央値\nとの差')
+    for col in range(1, end_col):
         c = ws.cell(row=header_row, column=col)
         c.alignment = center; c.border = border; c.fill = fill('#E6EBF2')
         if c.font is None or not c.font.bold:
@@ -1949,6 +1961,10 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
 
     for j, (key, _) in enumerate(MATRIX_COUNT_COLUMNS):
         style_count_cell(ws.cell(row=header_row, column=sum_col + j), key, True)
+    if gd_col:
+        h = ws.cell(row=header_row, column=gd_col)
+        h.fill = fill('#E6E9F2'); h.font = Font(bold=True, size=9, color='2F4A6D')
+        h.border = Border(left=group_side, right=thin, top=thin, bottom=thin)
 
     # 見出しのすぐ下の行：日ごとのNG人数（翌日PM dutyを含む）
     ng_row = header_row + 1
@@ -1973,19 +1989,41 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
     for col in range(1, first_day_col):
         ws.cell(row=ng_row, column=col).border = border
     ws.cell(row=ng_row, column=sum_col, value=f"／{len(rows)}名中").font = Font(bold=True, size=9, color='7A3A00')
-    for j in range(n_counts):
-        ws.cell(row=ng_row, column=sum_col + j).fill = fill('#FFE2C2')
+    for col in range(sum_col, end_col):
+        ws.cell(row=ng_row, column=col).fill = fill('#FFE2C2')
     ws.row_dimensions[ng_row].height = 26 if any(info['holiday'] for info in days) else 20
 
+    # グループ（3人以上）ごとの、合計の回数のマス（中央値の式で使う）
+    total_letter = count_letter['total']
+    g_members = {}
     for r_idx, row in enumerate(rows, header_row + 2):
-        ws.cell(row=r_idx, column=1, value=row['name']).font = Font(bold=True)
-        ws.cell(row=r_idx, column=2, value=row['pm_duty'])
+        if row.get('group'):
+            g_members.setdefault(row['group'], []).append(f"{total_letter}{r_idx}")
+    g_median = {g: f"MEDIAN({','.join(cells)})" for g, cells in g_members.items() if len(cells) >= GROUP_DIFF_MIN_MEMBERS}
+    for r_idx, row in enumerate(rows, header_row + 2):
+        name_c = ws.cell(row=r_idx, column=1, value=row['name'])
+        name_c.font = Font(bold=True)
+        g = row.get('group', '')
+        if has_group:
+            # グループの最初の行には、中央値も出す（式なので、Excelで当直を直すと中央値も変わる）
+            first_in_group = r_idx == header_row + 2 or rows[r_idx - header_row - 3].get('group', '') != g
+            gc = ws.cell(row=r_idx, column=group_col,
+                         value=(f'="{g.replace(chr(34), chr(34) * 2)}"&CHAR(10)&"中央値"&{g_median[g]}&"回"' if gd_limit and first_in_group and g in g_median else (g or None)))
+            gc.font = Font(size=8, bold=True, color='475569')
+            if g in gcolors:
+                name_c.fill = fill(gcolors[g]); gc.fill = fill(gcolors[g])
+        if gd_col and g in g_median:
+            # 中央値との差（式）：差が基準以上なら「▲ +1」「▼ −2」と出す。色は条件付き書式（Excelで直した回数にも合わせて変わる）
+            d = f"({total_letter}{r_idx}-{g_median[g]})"
+            ws.cell(row=r_idx, column=gd_col,
+                    value=f'=IF({d}>={gd_limit},"▲ +"&{d},IF({d}<=-{gd_limit},"▼ −"&(-{d}),""))')
+        ws.cell(row=r_idx, column=pm_col, value=row['pm_duty'])
         if row.get('comment') or row.get('note'):
             # セルには短く表示し、全文はセルのコメント（マウスを乗せると表示）と「メモ全文」シートに入れる
             # セルにはメモの全文を1行で入れる（表示はセルの幅で切れるが、文字はすべて残る。コピーや検索もできる）
             icons = ("💬" if row.get('comment') else "") + ("📝" if row.get('note') else "")
             one_line = " ／ ".join(t.replace("\r", "").replace("\n", " ") for t in (row.get('comment'), row.get('note')) if t)
-            memo = ws.cell(row=r_idx, column=3, value=icons + one_line)
+            memo = ws.cell(row=r_idx, column=memo_col, value=icons + one_line)
             memo.font = Font(size=8)
             full = []
             if row.get('comment'):
@@ -2038,12 +2076,25 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
         for j, (key, _) in enumerate(MATRIX_COUNT_COLUMNS):
             # 回数は式にする（Excelでマスに枠名を書き足したり消したりすると、右の回数も自動で変わる）
             ws.cell(row=r_idx, column=sum_col + j, value=count_formula(key, r_idx)).font = Font(bold=True)
-        for col in range(1, sum_col + n_counts):
+        for col in range(1, end_col):
             c = ws.cell(row=r_idx, column=col)
             c.border = border
             c.alignment = center if col > 1 else Alignment(vertical='center')
         # メモ欄は1行で表示（折り返すと行が高くなるため折り返さない。はみ出す分はセルの幅で切れて見える）
-        ws.cell(row=r_idx, column=3).alignment = Alignment(horizontal='left', vertical='center', wrap_text=False)
+        ws.cell(row=r_idx, column=memo_col).alignment = Alignment(horizontal='left', vertical='center', wrap_text=False)
+        if has_group:
+            ws.cell(row=r_idx, column=group_col).alignment = Alignment(horizontal='left', vertical='center', wrap_text=True)
+        if gd_col:
+            c = ws.cell(row=r_idx, column=gd_col)
+            c.fill = fill('#FAFBFD'); c.font = Font(bold=True, size=9)
+            c.border = Border(left=group_side, right=thin, top=thin, bottom=thin)
+            ref = f"{get_column_letter(gd_col)}{r_idx}"
+            ws.conditional_formatting.add(ref, FormulaRule(formula=[f'LEFT({ref},1)="▲"'], stopIfTrue=True,
+                                                           fill=PatternFill(start_color='FFE6CC', end_color='FFE6CC', fill_type='solid'),
+                                                           font=Font(bold=True, color='A14D00')))
+            ws.conditional_formatting.add(ref, FormulaRule(formula=[f'LEFT({ref},1)="▼"'], stopIfTrue=True,
+                                                           fill=PatternFill(start_color='DCEBFB', end_color='DCEBFB', fill_type='solid'),
+                                                           font=Font(bold=True, color='1D4F8A')))
         # 希望日が通った当直をオレンジの太線で囲む
         for i, cell in enumerate(row['cells']):
             if cell.get('wish'):
@@ -2068,10 +2119,12 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
         max_lines = max([str(cell['text']).count('/') + 1 for cell in row['cells']
                          if cell['type'] == 'shift' and '/' in str(cell['text'])] or [1])
         ws.row_dimensions[r_idx].height = max(20, 11 * max_lines + 6)
+        if has_group and str(ws.cell(row=r_idx, column=group_col).value or "").startswith("="):   # グループ名と中央値の2段
+            ws.row_dimensions[r_idx].height = max(ws.row_dimensions[r_idx].height, 24)
         # 画面と同じく、先生の行を1行おきに薄いグレーにする（当直の枠の色はそのまま。休日・PM dutyなどの色は少し暗くする）
         if (r_idx - header_row - 2) % 2 == 1:
             shift_cols = {first_day_col + i for i, cell in enumerate(row['cells']) if cell['type'] == 'shift'}
-            for col in range(1, sum_col + n_counts):
+            for col in range(1, end_col):
                 if col in shift_cols:
                     continue
                 c = ws.cell(row=r_idx, column=col)
@@ -2090,7 +2143,7 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
     # （マスに赤線を付けると、Excelで未決定の枠をドラッグして移したときに赤線までついて行くため）
     if shortage_slots(days):
         last_row += 1
-        for col in range(1, sum_col + n_counts):
+        for col in range(1, end_col):
             ws.cell(row=last_row, column=col).fill = fill('#C0392B')
         ws.row_dimensions[last_row].height = 4
     for k, (slot, j) in enumerate(shortage_lines(days)):
@@ -2112,7 +2165,7 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
         rng = f"{get_column_letter(first_day_col)}{last_row}:{get_column_letter(first_day_col + len(days) - 1)}{last_row}"
         ws.cell(row=last_row, column=sum_col + n_counts - 1,
                 value=f'=COUNTIF({rng},"*直*")&"枠"').font = Font(bold=True, color='C0392B')
-        for col in list(range(1, first_day_col)) + list(range(sum_col, sum_col + n_counts)):
+        for col in list(range(1, first_day_col)) + list(range(sum_col, end_col)):
             c = ws.cell(row=last_row, column=col)
             c.border = border
             c.alignment = center if col > 1 else Alignment(vertical='center')
@@ -2127,7 +2180,7 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
         c.border = Border(left=b0.left, top=b0.top, bottom=b0.bottom, right=edge)
     # 縦にスクロールしても動かない行（題・日付の見出し・NG人数）と先生の行の境目にも、同じ線を引く
     # （NG人数の行の下側に付ける。先生の行のマスに付けると、ドラッグしたときに線までついて行くため）
-    for col in range(1, sum_col + n_counts):
+    for col in range(1, end_col):
         c = ws.cell(row=header_row + 1, column=col)
         b0 = c.border
         c.border = Border(left=b0.left, right=b0.right, top=b0.top, bottom=edge)
@@ -2184,6 +2237,12 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
         s7.value = next(v for k, v in alerts.items() if v) if alerts else 4
         s7.fill = fill('#FFD8D8'); s7.font = Font(bold=True, color='C0392B')
         s7.border = Border(left=red_side, right=red_side, top=red_side, bottom=red_side)
+    if has_group:
+        sg = legend_line(12, '名前とグループの列の色：グループごとの色（グループの設定の上から順。グループが空欄の先生は白）')
+        sg.value = 'グループ'; sg.fill = fill(GROUP_ROW_COLORS[0]); sg.font = Font(bold=True, size=9)
+    if gd_col:
+        sd = legend_line(13, f'右端の「中央値との差」：同じグループ（3人以上）の合計の回数の中央値より、{gd_limit}回以上多い（▲）・少ない（▼）先生')
+        sd.value = '▲ +1'; sd.fill = fill('#FFE6CC'); sd.font = Font(bold=True, color='A14D00')
     for col in 'ABC':
         lgs.column_dimensions[col].width = 13
     # 凡例のシートは、A4横向き・1ページに収めて印刷
@@ -2194,12 +2253,16 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
     lgs.page_setup.fitToHeight = 1
 
     ws.column_dimensions['A'].width = 14
-    ws.column_dimensions['B'].width = 12
-    ws.column_dimensions['C'].width = 11
+    if has_group:
+        ws.column_dimensions[get_column_letter(group_col)].width = 10
+    ws.column_dimensions[get_column_letter(pm_col)].width = 12
+    ws.column_dimensions[get_column_letter(memo_col)].width = 11
     for i in range(len(days)):
         ws.column_dimensions[get_column_letter(first_day_col + i)].width = 5.2
     for j in range(n_counts):
         ws.column_dimensions[get_column_letter(sum_col + j)].width = 5
+    if gd_col:
+        ws.column_dimensions[get_column_letter(gd_col)].width = 8
     ws.row_dimensions[header_row].height = 30
     ws.freeze_panes = ws.cell(row=header_row + 2, column=first_day_col)
     # A3横向き・1ページに収めて印刷
