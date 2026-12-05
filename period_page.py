@@ -106,6 +106,7 @@ def staff_legend_text():
 REMOTE_SHEETS["saved_state_period"] = ["項目", "値"]
 REMOTE_SHEETS["saved_history_period"] = list(REMOTE_SHEETS["saved_history"])
 _NORMAL_WORK_SHEETS = dict(WORK_STATE_SHEETS)
+APP_VARIANT = "期間指定版"   # 年間の回数をどちらで保存したかの表示
 WORK_STATE_SHEETS = {"legacy": "saved_state_period", "history": "saved_history_period"}
 
 
@@ -505,7 +506,7 @@ def work_state_restore():
 def carry_over_staff(year, month, source="prev"):
     """
     医師条件を期間指定版に引き継ぐ（ボタンのコールバック）。通常版で途中保存した医師条件、または基本の医師条件から読む。
-    月ごとに変わる NG日・希望日・先生のコメントは空にする。年間の当直回数は、通常版・期間指定版の途中保存から引き継ぐ。
+    月ごとに変わる NG日・希望日・先生のコメントは空にする。年間の当直回数は引き継がない（通常版と共通の保存から、いつも読み込む）。
     """
     prev_at, prev_data = _normal_work_state_for_carry(year, month)   # 通常版で途中保存した医師条件を使う
     if source != "base" and not (prev_data and prev_data.get("staff_csv")):
@@ -1040,7 +1041,7 @@ with staff_box_roster:
                     if _co_src:
                         st.caption(f"この医師条件（先生の名前・回数・勤務間隔・翌日PM duty・希望優先度・備考など）を、{P.title()}用に引き継ぎます。"
                                    "月ごとに変わる NG日・希望日・先生からのコメントは空になります。今の画面の医師条件は置き換わります。"
-                                   "年間の当直回数は、どちらを選んでも途中保存から引き継ぎます。")
+                                   "年間の当直回数は、ここでは引き継ぎません（「📊 年間の当直回数」に、保存してある分がいつも自動で読み込まれます）。")
                         st.button(f"{P.title()}用に医師条件を引き継ぐ", key="carry_over_do", type="primary",
                                   on_click=carry_over_staff, args=(year, month, _co_src))
                     else:
@@ -1663,6 +1664,7 @@ if work_save_request:
     _slot.markdown("<span class='work-save-note busy fresh'>💾 途中保存しています…</span>", unsafe_allow_html=True)
     try:
         work_state_save(work_snapshot)
+        annual_store_autosave(year, month)   # 年間の回数に、まだ保存していない分があれば一緒に保存する
         st.session_state["work_save_note"] = remote_now()[-8:-3]
         st.session_state["work_restore_pick_newest"] = True   # 「前回の作業の続きから始める」で、今保存したものを選んだ状態にする
         st.session_state.pop("work_restore_note", None)

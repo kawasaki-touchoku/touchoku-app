@@ -2782,8 +2782,12 @@ REMOTE_SHEETS = {
     "saved_history_period": ["保存ID", "保存日時", "年月", "番号", "内容"],
     # 基本の医師条件（ふつうの月の医師条件を1つだけ。途中保存とは別に残す）
     "saved_base": ["保存ID", "保存日時", "年月", "番号", "内容"],
+    # 年間の当直回数（通常版・期間指定版で共通。医師条件とは別に1つだけ残す）
+    "saved_annual": ["保存ID", "保存日時", "年月", "番号", "内容"],
 }
 BASE_STATE_SHEETS = {"legacy": None, "history": "saved_base"}
+ANNUAL_STORE_SHEETS = {"legacy": None, "history": "saved_annual"}
+APP_VARIANT = "通常版"   # 期間指定版のページでは「期間指定版」に置き換える（年間の回数をどちらで保存したかの表示に使う）
 
 
 def remote_now():
@@ -3175,6 +3179,7 @@ WORK_STATE_CHUNK = 40000   # スプレッドシートの1つのマスに入る�
 WORK_HISTORY_KEEP = 20     # 途中保存を残す回数（これより古いものは、保存のときに消す）
 # 保存先のシート。期間指定版では、通常版とは別のシートに切り替える
 WORK_STATE_SHEETS = {"legacy": "saved_state", "history": "saved_history"}
+WORK_STATE_SHEETS_NORMAL = dict(WORK_STATE_SHEETS)   # 通常版の途中保存（期間指定版のページでも、こちらは変わらない）
 
 
 def _work_state_legacy(sheet):
@@ -3344,23 +3349,83 @@ def latest_period_annual():
     return {}
 
 
-def carry_over_annual(state, *annuals):
+def annual_store_info():
+    """保存してある年間の当直回数 (保存日時, 内容)。まだ一度も保存していなければ (None, None)。"""
+    try:
+        entries = work_state_entries(ANNUAL_STORE_SHEETS)
+    except Exception:
+        entries = []
+    return (entries[0][1], entries[0][2]) if entries else (None, None)
+
+
+def annual_legacy_saved(restored_state):
     """
-    医師条件の引き継ぎのとき、「年間の当直回数」（月ごとの回数だけ）も引き継ぐ。
-    annuals：引き継ぎ元の途中保存の分と、期間指定版の途中保存の分など。今の画面にすでにある分（読み込んだ掲示用Excel・集計だけのファイル）とも合わせる。
-    同じ月が重なったときは、ふだんの集計と同じく、あとから作ったほうを使う。戻り値：引き継いだかどうか
+    年間の回数をまだ一度も保存していないとき：今までの途中保存（今の画面に戻した分・通常版のいちばん新しい保存・期間指定版のいちばん新しい保存）に
+    入っている回数を合わせる。同じ月が重なったときは、ふだんの集計と同じく、あとから作ったほうを使う。
     """
+    annuals = [(restored_state or {}).get("annual")]
+    try:
+        for _, _, data in work_state_entries(WORK_STATE_SHEETS_NORMAL):
+            a = data.get("annual") or {}
+            if a.get("pieces") or a.get("summaries"):
+                annuals.append(a)
+                break
+    except Exception:
+        pass
+    annuals.append(latest_period_annual())
     annuals = [a for a in annuals if a and (a.get("pieces") or a.get("summaries"))]
     if not annuals:
-        return False
+        return {}
     pieces, summaries = [], []
     for a in annuals:
         pieces += [p for p in a.get("pieces", []) if p not in pieces]
         summaries += [x for x in a.get("summaries", []) if x not in summaries]
-    pieces += [p for p in st.session_state.get("annual_saved", []) if p not in pieces]
-    summaries += [x for x in st.session_state.get("annual_summaries_saved", []) if x not in summaries]
-    state["annual"] = {**annuals[0], "pieces": pieces, "summaries": summaries}
+    return {**annuals[0], "pieces": pieces, "summaries": summaries}
+
+
+def annual_store_write(data):
+    """年間の当直回数を、専用のシートに1つだけ保存する（前の保存と置き換わる）。戻り値：保存日時"""
+    text = json.dumps(data, ensure_ascii=False)
+    if len(text) > WORK_STATE_CHUNK * 20:
+        raise ValueError("保存する内容が大きすぎます。")
+    now = remote_now()
+    sid = hashlib.sha256(f"annual{now}{random.random()}".encode()).hexdigest()[:12]
+    rows = [[sid, now, "年間の当直回数", k, text[i:i + WORK_STATE_CHUNK]]
+            for k, i in enumerate(range(0, max(len(text), 1), WORK_STATE_CHUNK), 1)]
+    remote_rewrite(ANNUAL_STORE_SHEETS["history"], rows)
+    return now
+
+
+def annual_store_save(year, month):
+    """「💾 年間の回数を保存する」（ボタンのコールバック・途中保存のときにも使う）。今の画面の年間の回数を保存する。"""
+    try:
+        now = annual_store_write({**annual_snapshot(year, month), "by": APP_VARIANT})
+    except Exception as e:
+        st.session_state["annual_store_message"] = ("error", f"年間の回数を保存できませんでした。通信状態を確認して、もう一度押してください。詳細：{e}")
+        return False
+    # 読み込んだファイルの分は保存に入ったので、読み込みの欄を空にして、保存の分から読み直す
+    st.session_state["annual_upload_gen"] = st.session_state.get("annual_upload_gen", 0) + 1
+    st.session_state.pop("annual_src", None)
+    st.session_state["annual_unsaved"] = False
+    st.session_state["annual_store_message"] = ("success", f"年間の回数を保存しました（{now[5:16]}）。通常版でも期間指定版でも、次から自動で読み込まれます。")
     return True
+
+
+def annual_store_clear(year, month):
+    """「🗑 保存した回数を消す」の確認で「消す」を押したとき：保存してある年間の回数を空にする（集計の区切りなどの設定は残す）。"""
+    try:
+        annual_store_write({**annual_snapshot(year, month), "pieces": [], "summaries": [], "by": APP_VARIANT})
+    except Exception as e:
+        st.session_state["annual_store_message"] = ("error", f"消せませんでした。詳細：{e}")
+        return
+    st.session_state.pop("annual_src", None)
+    st.session_state["annual_store_message"] = ("success", "保存してある年間の回数を消しました。")
+
+
+def annual_store_autosave(year, month):
+    """途中保存のとき：年間の回数にまだ保存していない分があれば、一緒に保存する（保存忘れの防止）。"""
+    if st.session_state.get("annual_unsaved") and st.session_state.get("remote_admin_ok"):
+        annual_store_save(year, month)
 
 
 def base_state_info():
@@ -3466,8 +3531,7 @@ def carry_over_from(year, month, source, prev_at, prev_data):
     if data.get("paper_notes") is not None:   # 紙で配る用紙の注意書きも引き継ぐ
         st.session_state[PAPER_NOTES_KEY] = str(data["paper_notes"])
         st.session_state.pop("paper_form_notes_edit", None)
-    # 年間の当直回数も引き継ぐ（途中保存の分と、期間指定版で途中保存した分を合わせる。期間指定版の医師条件は使わない）
-    annual_done = carry_over_annual(state, (prev_data or {}).get("annual"), latest_period_annual())
+    state.pop("annual", None)   # 年間の当直回数は引き継がない（「📊 年間の当直回数」で、保存してある分をいつも読み込む）
     st.session_state["restored_state"] = state
     st.session_state["uploader_gen"] = st.session_state.get("uploader_gen", 0) + 1
     st.session_state.pop("last_uploaded_file_id", None)
@@ -3478,7 +3542,6 @@ def carry_over_from(year, month, source, prev_at, prev_data):
     when = f"{str(saved_at)[5:16]} に登録した" if source == "base" else f"{saved_at} に途中保存した"
     st.session_state["carry_over_message"] = (
         "success", f"{when}{what}（{len(df)}名）を引き継ぎました。"
-                   + ("年間の当直回数も引き継ぎました。" if annual_done else "")
                    + "NG日・希望日・先生のコメントは空にしてあります。")
 
 
@@ -7649,14 +7712,119 @@ def annual_clear_saved():
     st.session_state["annual_summaries_saved"] = []
 
 
+ANNUAL_STORE_CSS = ("<style>.st-key-annual_store,.st-key-annual_store_warn{border-radius:12px;padding:10px 14px 8px;margin-bottom:6px}"
+                    ".st-key-annual_store{border:1.5px solid #9fb0cc;background:#f7f9fc}.st-key-annual_store_warn{border:1.5px solid #e0a04a;background:#fff8ec}"
+                    ".as-hd{display:flex;align-items:center;gap:10px;flex-wrap:wrap}"
+                    ".as-badge{display:inline-block;font-size:.8rem;font-weight:800;color:#3b5b92;background:#fff;border:1.5px solid #3b5b92;border-radius:999px;padding:1px 12px;white-space:nowrap}"
+                    ".st-key-annual_store_warn .as-badge{color:#a14d00;border-color:#e08a1e}"
+                    ".as-big{font-size:1.02rem;font-weight:800;color:#24405f}.as-sub{font-size:.8rem;color:#6a7686}"
+                    ".as-chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 2px}"
+                    ".as-chip{font-size:.82rem;font-weight:700;border-radius:8px;padding:2px 9px;background:#e7eef8;color:#2f4a6d;border:1px solid #c5d3e6;white-space:nowrap}"
+                    ".as-chip.sm{background:#efe9fb;color:#4f3a8c;border-color:#d3c6f0}.as-chip.new{background:#fff;color:#b25b00;border:1.5px dashed #e08a1e}"
+                    ".as-leg{font-size:.75rem;color:#6a7686;margin-top:2px}.as-leg i{display:inline-block;width:11px;height:11px;border-radius:3px;vertical-align:-1px;margin:0 3px 0 10px}"
+                    ".as-msg{font-size:.88rem;color:#8a4b00;font-weight:700;margin:6px 0 4px}</style>")
+
+
+def annual_store_box(year, month, kind, store_at, saved, new_pieces, new_sums, fy_changed, unsaved):
+    """
+    「📊 年間の当直回数」のいちばん上の枠：保存してある年間の回数（どの月まで入っているか）と、保存・消すボタン。
+    kind："store"（保存あり）・"legacy"（まだ保存していない。今までの途中保存の分を表示）・"login"（ログイン前）・"none"（保存用のシートがない）
+    """
+    msg = st.session_state.pop("annual_store_message", None)
+    with st.container(key="annual_store_warn" if unsaved else "annual_store"):
+        st.markdown(ANNUAL_STORE_CSS, unsafe_allow_html=True)
+        badge = "<span class='as-badge'>💾 保存してある年間の回数</span>"
+        if kind == "none":
+            st.markdown(f"<div class='as-hd'>{badge}<span class='as-sub'>保存用のGoogleスプレッドシートの設定をすると、年間の回数を保存して、"
+                        "次の月から自動で読み込めます（今は「💾 途中保存」に入る分だけを使います）。</span></div>", unsafe_allow_html=True)
+            return
+        if kind == "login":
+            st.markdown(f"<div class='as-hd'>{badge}<span class='as-sub'>管理用パスワードでログインすると、保存してある年間の回数を自動で読み込みます"
+                        "（通常版と期間指定版で共通）。</span></div>", unsafe_allow_html=True)
+            box = st.popover("🔑 ログインして読み込む") if hasattr(st, "popover") else st.expander("🔑 ログインして読み込む", expanded=False)
+            with box:
+                admin_logged_in("annual_store_pw")
+            return
+        s_pieces, s_sums = list(saved.get("pieces") or []), list(saved.get("summaries") or [])
+        months = sorted({x["month"] for x in s_pieces})
+        span_months = set(months)
+        for sm in s_sums:
+            if sm.get("start") and sm.get("end"):
+                span_months |= set(annual_month_span(sm["start"], sm["end"]))
+        span_months = sorted(span_months)
+        ym = lambda k: f"{k[:4]}年{int(k[5:])}月"
+        if span_months:
+            big = (ym(span_months[0]) if len(span_months) == 1 else f"{ym(span_months[0])} 〜 {ym(span_months[-1])}") + f"（{len(span_months)}か月分）"
+        else:
+            big = "まだ保存されていません"
+        if kind == "store" and store_at:
+            sub = f"最終更新 {str(store_at)[5:16]}（{saved.get('by') or '通常版'}で保存）・通常版と期間指定版で共通"
+        elif kind == "legacy" and span_months:
+            sub = "今までの「💾 途中保存」に入っていた回数です（まだ年間の回数としては保存していません）"
+        else:
+            sub = "通常版と期間指定版で共通"
+        chips = []
+        for i, m in enumerate(months):
+            label = ym(m) if i == 0 or m.endswith("-01") else f"{int(m[5:])}月"
+            chips.append(f"<span class='as-chip'>{label}</span>")
+        for sm in s_sums:
+            if sm.get("start") and sm.get("end"):
+                chips.append(f"<span class='as-chip sm'>📋 {ym(sm['start'])}〜{int(sm['end'][5:])}月</span>")
+        new_months = sorted({x["month"] for x in new_pieces})
+        for m in new_months:
+            chips.append(f"<span class='as-chip new'>＋ {ym(m)}（まだ保存していません）</span>")
+        for sm in new_sums:
+            chips.append(f"<span class='as-chip new'>＋ 📋 {ym(sm['start'])}〜{int(sm['end'][5:])}月（まだ保存していません）</span>")
+        legend = ("<div class='as-leg'><i style='background:#e7eef8;border:1px solid #c5d3e6'></i>掲示用Excelから"
+                  "<i style='background:#efe9fb;border:1px solid #d3c6f0'></i>集計だけのファイルから</div>") if chips else ""
+        st.markdown(f"<div class='as-hd'>{badge}<span class='as-big'>{big}</span><span class='as-sub'>{sub}</span></div>"
+                    + (f"<div class='as-chips'>{''.join(chips)}</div>" if chips else "") + legend, unsafe_allow_html=True)
+        if unsaved:
+            what = []
+            if new_months or new_sums:
+                what.append("読み込んだ " + "・".join([ym(m) for m in new_months] + [f"{ym(sm['start'])}〜{int(sm['end'][5:])}月の集計" for sm in new_sums]) + " の分")
+            if fy_changed:
+                what.append("集計の区切りの変更")
+            if kind == "legacy":
+                what.insert(0, "今までの途中保存の回数")
+            st.markdown(f"<div class='as-msg'>⚠️ {'と'.join(what)}は、まだ保存されていません。「💾 年間の回数を保存する」を押すと、"
+                        "次の月から通常版でも期間指定版でも自動で使われます（「💾 途中保存」を押したときも一緒に保存されます）。</div>", unsafe_allow_html=True)
+        c1, c2, _ = st.columns([1.3, 1.1, 2])
+        if unsaved:
+            with c1:
+                st.button("💾 年間の回数を保存する", key="annual_store_save", type="primary", on_click=annual_store_save, args=(year, month),
+                          use_container_width=True)
+        if kind == "store" and (s_pieces or s_sums):
+            with c2:
+                box = st.popover("🗑 保存した回数を消す", use_container_width=True) if hasattr(st, "popover") else st.expander("🗑 保存した回数を消す", expanded=False)
+                with box:
+                    st.caption("保存してある年間の回数を全部消します。通常版・期間指定版の両方から消え、元に戻せません"
+                               "（掲示用Excelを読み込み直せば、また集計できます）。")
+                    st.button("消す", key="annual_store_clear", type="primary", on_click=annual_store_clear, args=(year, month))
+        if msg:
+            (st.success if msg[0] == "success" else st.error)(msg[1])
+
+
 def annual_section(year, month, target_start, target_end, frac, restored_state, staff_names, now_word="今月"):
     """
     「📊 年間の当直回数」の項目を出す（集計して見るだけ。当直案の計算には使わないので、いつも None を返す）。
-    ・掲示用Excelは画面の裏で読むだけで保存しない。途中保存には、月ごとの回数だけを入れる（annual_snapshot）
+    ・掲示用Excelは画面の裏で読むだけで保存しない。保存するのは、月ごとの回数だけ（annual_snapshot）
+    ・年間の回数は、医師条件とは別の1か所（通常版・期間指定版で共通）に保存し、ログインしていればいつも自動で読み込む
     ・target_start〜target_end はこれから作る期間（反映の計算では、この期間と重なる分は数えない）
     """
-    # 途中保存から戻したとき：回数と設定を戻す（同じ保存を何度も戻さない）
-    saved = (restored_state or {}).get("annual") or {}
+    # 保存してある回数と設定を読み込む（同じ保存を何度も読み直さない）
+    store_at, store_kind = None, "none"
+    if remote_is_configured():
+        if st.session_state.get("remote_admin_ok"):
+            store_at, store = annual_store_info()
+            if store is not None:
+                saved, store_kind = store, "store"
+            else:
+                saved, store_kind = annual_legacy_saved(restored_state), "legacy"   # まだ一度も保存していない：今までの途中保存の分
+        else:
+            saved, store_kind = {}, "login"
+    else:
+        saved = (restored_state or {}).get("annual") or {}   # 保存用のシートがないとき：途中保存から戻した分だけ
     src = hashlib.sha256(json.dumps(saved, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest() if saved else ""
     if st.session_state.get("annual_src") != src:
         st.session_state["annual_src"] = src
@@ -7676,9 +7844,10 @@ def annual_section(year, month, target_start, target_end, frac, restored_state, 
         st.session_state.setdefault(f"annual_w_{k}", "ふつう")
 
     section_banner("📊", "年間の当直回数", "毎月の掲示用Excel、または集計だけのファイルから、先生ごとの回数を集計します", "任意", anchor="sec-annual")
+    store_slot = st.container()   # 「💾 保存してある年間の回数」の枠（中身は、読み込んだファイルを読んだあとで入れる）
     st.info("アプリからダウンロードした「当直表_掲示用_〇年〇月.xlsx」を、まとめて読み込んでください（手で直したあとのファイルでも大丈夫です）。"
             "当直表が見つからない月は、右の「集計だけのファイル」で先生ごとの回数を入れられます。\n\n"
-            "**ファイルそのものは、どこにも保存しません。**「💾 途中保存」を押したときだけ、先生ごとの**回数**を保存します（どの日に誰が当直したかは保存しません）。")
+            "**ファイルそのものは、どこにも保存しません。**「💾 年間の回数を保存する」（または「💾 途中保存」）を押したときだけ、先生ごとの**回数**を保存します（どの日に誰が当直したかは保存しません）。")
     st.markdown("<style>.st-key-annual_upbox [data-testid='stFileUploaderDropzone']::before{content:'📄⬇　ここに掲示用Excelをドラッグ＆ドロップ（何か月分でも）'}"
                 ".st-key-annual_sumbox [data-testid='stFileUploaderDropzone']{border-color:#7b5cc4 !important}"
                 ".st-key-annual_sumbox [data-testid='stFileUploaderDropzone']::before{content:'📋⬇　ここに集計のファイルをドラッグ＆ドロップ';color:#4f3a8c}"
@@ -7690,13 +7859,13 @@ def annual_section(year, month, target_start, target_end, frac, restored_state, 
         st.markdown("<div class='an-up-h'>📄 掲示用Excel（日ごとの当直がわかる月）</div>", unsafe_allow_html=True)
         st.caption("アプリでダウンロードした掲示用Excel。何か月分でもまとめて読み込めます。")
         files = st.file_uploader("掲示用Excel（何か月分でも、まとめて選べます）", type=["xlsx"], accept_multiple_files=True,
-                                 key=f"annual_upload_{st.session_state.get('uploader_gen', 0)}", label_visibility="collapsed")
+                                 key=f"annual_upload_{st.session_state.get('uploader_gen', 0)}_{st.session_state.get('annual_upload_gen', 0)}", label_visibility="collapsed")
     with up_b, st.container(key="annual_sumbox", border=True):
         st.markdown("<div class='an-up-h'>📋 集計だけのファイル（当直表が見つからない月）</div>", unsafe_allow_html=True)
         st.caption("先生ごとの回数だけが分かる場合は、ひな形に期間と回数を書いて読み込みます。分からない欄は空欄で大丈夫です。"
                    "アプリでダウンロードした「年間の当直回数」のExcelも読み込めます。")
         sum_files = st.file_uploader("集計だけのファイル", type=["xlsx", "csv"], accept_multiple_files=True,
-                                     key=f"annual_sum_upload_{st.session_state.get('uploader_gen', 0)}", label_visibility="collapsed")
+                                     key=f"annual_sum_upload_{st.session_state.get('uploader_gen', 0)}_{st.session_state.get('annual_upload_gen', 0)}", label_visibility="collapsed")
         st.download_button("📥 集計のひな形（Excel）をダウンロード", annual_summary_template_xlsx(), file_name="年間の当直回数_集計のひな形.xlsx",
                            mime=XLSX_MIME, key="annual_sum_template")
     cache = st.session_state.setdefault("annual_parsed", {})
@@ -7767,8 +7936,24 @@ def annual_section(year, month, target_start, target_end, frac, restored_state, 
     st.session_state["annual_summaries"] = summaries
     used_sums, sum_months = annual_summary_months(summaries, months)
 
+    # まだ保存していない分（今回読み込んだファイルのうち、保存の中にないもの）
+    oldest = (year * 12 + month - 1) - ANNUAL_KEEP_MONTHS
+    pkey = lambda x: json.dumps({k: x.get(k) for k in ("month", "start", "end", "ndays", "created", "roster", "counts")}, ensure_ascii=False, sort_keys=True)
+    skey = lambda x: json.dumps({k: x.get(k) for k in ("label", "start", "end", "docs")}, ensure_ascii=False, sort_keys=True)
+    stored_p = {pkey(x) for x in st.session_state["annual_saved"]}
+    stored_s = {skey(x) for x in st.session_state["annual_summaries_saved"]}
+    new_pieces = [x for x in pieces if x.get("loaded") and pkey(x) not in stored_p
+                  and int(x["month"][:4]) * 12 + int(x["month"][5:]) - 1 >= oldest]
+    new_sums = [x for x in loaded_sums if skey(x) not in stored_s]
+    fy_changed = store_kind == "store" and int(saved.get("fy", 4) or 4) != fy_start
+    legacy_has = store_kind == "legacy" and bool(saved.get("pieces") or saved.get("summaries"))
+    unsaved = store_kind in ("store", "legacy") and bool(new_pieces or new_sums or fy_changed or legacy_has)
+    st.session_state["annual_unsaved"] = unsaved
+    with store_slot:
+        annual_store_box(year, month, store_kind, store_at, saved, new_pieces, new_sums, fy_changed, unsaved)
+
     with c_del:
-        if st.session_state["annual_saved"] or st.session_state["annual_summaries_saved"]:
+        if store_kind == "none" and (st.session_state["annual_saved"] or st.session_state["annual_summaries_saved"]):
             st.button("🗑 保存した集計を消す", key="annual_clear", on_click=annual_clear_saved, use_container_width=True,
                       help="途中保存から戻した回数を消します。消したあとに途中保存すると、保存の中からも消えます。")
     status = {}
@@ -7781,7 +7966,7 @@ def annual_section(year, month, target_start, target_end, frac, restored_state, 
     marks = {"ok": " ✓", "sv": " 💾", "sm": " 📋"}
     chips = "".join(f"<div class='{status.get(m, 'no')}'>{annual_month_label(m)}{marks.get(status.get(m), '')}</div>" for m in months)
     st.markdown(ANNUAL_TABLE_CSS + f"<div class='an-m'>{chips}</div>", unsafe_allow_html=True)
-    st.caption("📋 集計だけのファイルから入れた月　✓ 今回掲示用Excelを読み込んだ月　💾 途中保存から戻した月。"
+    st.caption("📋 集計だけのファイルから入れた月　✓ 今回掲示用Excelを読み込んだ月　💾 保存してある月。"
                "同じ日が重なったときは、あとから作ったほうのExcelを使います。集計だけのファイルの期間に入る月は、その月の掲示用Excelを使いません（二重には数えません）。")
     if hidden:
         st.caption("・" + "・".join(annual_month_label(m) for m in hidden) + "は、集計だけのファイルの回数を使いました（その月の掲示用Excelは使っていません）。")
@@ -7927,7 +8112,8 @@ def staff_view_page():
     st.markdown("<div style='font-weight:800;color:#24405f;font-size:1.02rem;margin-top:14px'>📋 医師条件</div>", unsafe_allow_html=True)
     staff_table(df, editable=False, show_ng=True, max_height=300, ng_width=min(900, 8 * _ng_len + 30))
     # 年間の当直回数（見るだけ）：途中保存に入っている回数（先生ごと・月ごとの回数と、集計だけのファイルの回数）を、その保存の集計の区切りで合計する
-    annual = data.get("annual") or {}
+    _store_at, _store = annual_store_info()   # 年間の回数は、通常版・期間指定版で共通の保存を使う（まだ一度も保存していなければ、この途中保存の分）
+    annual = _store if _store is not None else (data.get("annual") or {})
     a_pieces, a_sums = list(annual.get("pieces") or []), list(annual.get("summaries") or [])
     shown_annual = False
     if a_pieces or a_sums:
@@ -7946,12 +8132,12 @@ def staff_view_page():
             st.markdown("**📊 1か月あたりの回数（棒グラフ）**")
             annual_bar_section(rows, "annual_bar_view")
             st.caption(f"在籍月数：その先生の名前が当直表にある月の数です（日数の割合で数えます。当直が0回の月は入りません）。平均（1か月あたり{avg:.1f}回）とくらべます。"
-                       "「―」は分からない回数です。途中保存したときの集計なので、作成中の当直案の分は入っていません。")
+                       "「―」は分からない回数です。保存してある集計なので、作成中の当直案の分は入っていません。")
             shown_annual = True
     if not shown_annual:
         st.markdown("<div style='font-weight:800;color:#24405f;font-size:1.02rem;margin-top:14px'>📊 年間の当直回数（見るだけ）</div>",
                     unsafe_allow_html=True)
-        st.info("この保存には、年間の当直回数の集計が入っていません（管理者がアプリの「📊 年間の当直回数」で掲示用Excelなどを読み込んでから途中保存すると、ここに出ます）。")
+        st.info("年間の当直回数の集計は、まだ保存されていません（管理者がアプリの「📊 年間の当直回数」で掲示用Excelなどを読み込んで保存すると、ここに出ます）。")
 
 
 # ==========================================
@@ -8081,7 +8267,7 @@ def manual_page():
                        tip="1には、<b>前回作った当直表の掲示用Excel</b>（ふつうは前月の分）を入れます。今月の当直表（これから作る月の分）は入れません。", optional=True)
             + _ug_band("👩‍⚕️ 先生ごとの条件（NG日・回数など）")
             + _ug_step(1, "以前の医師条件の取り込み・医師の追加（外す）", "",
-                       ["<b>方法1</b>：新しい月なら<b>「📋 前月の医師条件を引き継ぐ」</b>を押します。前月の途中保存の医師条件（回数・間隔・翌日PM duty・グループ・多め希望・備考など）が入り、NG日・希望日・コメントは空になります。年間の当直回数も一緒に引き継ぎます（期間指定版で途中保存した分も合わせます。期間指定版の医師条件は引き継ぎません）。前月が特殊な月だったときは、引き継ぐ元に「⭐ 基本の医師条件」を選べます（基本は③の表の下の「⭐ 基本の医師条件」で、ふつうの月に登録しておきます）。",
+                       ["<b>方法1</b>：新しい月なら<b>「📋 前月の医師条件を引き継ぐ」</b>を押します。前月の途中保存の医師条件（回数・間隔・翌日PM duty・グループ・多め希望・備考など）が入り、NG日・希望日・コメントは空になります（期間指定版の医師条件は引き継ぎません）。年間の当直回数は、ここでは引き継ぎません（「📊 年間の当直回数」に自動で読み込まれます）。前月が特殊な月だったときは、引き継ぐ元に「⭐ 基本の医師条件」を選べます（基本は③の表の下の「⭐ 基本の医師条件」で、ふつうの月に登録しておきます）。",
                         "<b>方法2</b>：手元のExcel（ひな形は「📥 ひな形（Excel）をダウンロード」）を、緑の点線の枠にドラッグ＆ドロップします。NG日・希望日が入っているときは「今月の分として使う」か「空にする」かを選びます（前月のファイルなら「空にする」）。",
                         "「今の名簿」と「読み込んだ医師条件」（見るだけの表）で、正しく読み込めたかを確認します。",
                         "新しく来た先生は<b>「➕ 先生を追加する」</b>（名前・入れる位置・条件のもと）、いなくなった先生は<b>「➖ 先生を外す」</b>で直します。"])
@@ -8105,7 +8291,10 @@ def manual_page():
                        ["これまでの月の掲示用Excelを、まとめて読み込みます。当直表が見つからない月は、右の「📋 集計だけのファイル」に、ひな形で期間と先生ごとの回数を書いて読み込みます。",
                         "先生ごとの回数（病棟・外来、宿直・日直、平日・休日、合計）が出ます。回数の右の札（月1.6など）は、1か月あたりの回数です。",
                         "表の下の棒グラフで、1か月あたりの回数を見比べられます。上のボタンで種類（合計・病棟・外来・宿直・日直・平日・休日）を切り替え、「多い順に並べる」で並べ替えられます。オレンジの線は平均です。",
-                        "集計は見るだけで、当直案の計算には使いません。偏りが気になる先生は、③の表の「📊 年間（1か月あたり）」の列を見ながら、多め希望で調整します。"], optional=True)
+                        "読み込んだら<b>「💾 年間の回数を保存する」</b>を押します。いちばん上の「💾 保存してある年間の回数」に、どの月まで保存されているかが出ます。"
+                        "保存は通常版と期間指定版で共通で、次の月からは（管理用パスワードでログインすれば）自動で読み込まれます。毎月、作った月の掲示用Excelを読み込んで保存すれば、年間の回数が続いていきます。",
+                        "集計は見るだけで、当直案の計算には使いません。偏りが気になる先生は、③の表の「📊 年間（1か月あたり）」の列を見ながら、多め希望で調整します。"], optional=True,
+                       tip="保存し忘れても、「💾 作業を途中保存する」を押したときに一緒に保存されます。保存した回数を全部消すときは「🗑 保存した回数を消す」を押します（両方の版から消えます）。")
             + _ug_band("🎯 当直案の作成・確認")
             + _ug_step(None, "不足時の優先順位を決める", "", ["人数が足りない月に、どの枠から埋めるかを決めます。"], optional=True)
             + _ug_step(None, "当直案を作る", "いちばん下の紺色の帯",
@@ -8119,7 +8308,7 @@ def manual_page():
             + _ug_step(None, "途中保存する", "",
                        ["最後に<b>「💾 作業を途中保存する」</b>を押します。翌月は「📋 前月の医師条件を引き継ぐ」で、この医師条件から始められます。",
                         "途中保存は、保存した回ごとに新しいものから20回分まで残ります。「📂 前回の作業の続きから始める」で、どの回から再開するかを選べます。"],
-                       tip="途中保存に入るもの：年月・休日・別途決定の日・増員設定・確定当直・医師条件（NG日・グループの設定を含む）・先生からのコメント（取り込んだもの・書き写したもの）・不足時の優先順位・アラートの基準・年間の当直回数（回数だけ。Excelそのものは入りません）。作った当直案は入りません。"))
+                       tip="途中保存に入るもの：年月・休日・別途決定の日・増員設定・確定当直・医師条件（NG日・グループの設定を含む）・先生からのコメント（取り込んだもの・書き写したもの）・不足時の優先順位・アラートの基準。年間の当直回数は別の場所に保存します（まだ保存していない分があれば、途中保存のときに一緒に保存します）。作った当直案は入りません。"))
     if t_ng:
         _ug("<div class='lead'>NG日は「👩‍⚕️ 先生ごとの条件」の <b>② NG日を入れる</b> で入れます。</div>"
             "<h4>方法1：管理者が直接入れる</h4>"
@@ -8194,7 +8383,8 @@ def manual_page():
             + "<h4>通常版と違うところ</h4><ul>"
             "<li>医師条件の回数（月上限・月下限・休日上限・各枠の上限など）は、<b>期間全体での回数</b>として扱います。期間が長い分、必要に応じて多めにしてください。</li>"
             "<li>希望日は、翌月の日を「1/3」「1/3:A宿直」のように月も付けて書きます（今月の日は「30」「30:A宿直」のままで構いません）。</li>"
-            "<li>「📋 前月の医師条件を引き継ぐ」は、<b>通常版で途中保存した医師条件</b>を読み込みます（年間の当直回数も一緒に引き継ぎます）。期間指定版の医師条件は、通常版には引き継がれません。</li>"
+            "<li>「📋 前月の医師条件を引き継ぐ」は、<b>通常版で途中保存した医師条件</b>を読み込みます。期間指定版の医師条件は、通常版には引き継がれません。</li>"
+            "<li>「📊 年間の当直回数」の保存は、<b>通常版と期間指定版で共通</b>です。どちらで保存しても、もう一方でも自動で読み込まれます。</li>"
             "<li>途中保存は、通常版とは別の場所に残ります（新しいものから20回分）。</li>"
             "<li>先生方の専用URLと案内書類は、通常版と同じものを使います。期間指定版で受付を開始すると、先生方の画面が期間のカレンダーに切り替わります（通常版の受付は終わります）。</li></ul>")
     if t_trouble:
@@ -8213,7 +8403,7 @@ def manual_page():
             "<dt>当直の交代を、年間の当直回数に反映したい</dt><dd>手直しした掲示用Excelを読み込むと、その月の分が置き換わります。"
             "直す前の同じ月のExcelと一緒には読み込まないでください（どちらが使われるか分からなくなります）。月の全部の日が入ったExcelを読み込んでください。</dd>"
             "<dt>前月が特殊な勤務の月で、その医師条件を引き継ぎたくない</dt><dd>ふつうの月に、③の表の下の「⭐ 今の医師条件を基本として登録する」で基本を登録しておきます。"
-            "引き継ぐときに「どこから引き継ぎますか」で「⭐ 基本の医師条件」を選びます。年間の当直回数は、どちらを選んでも途中保存から引き継ぎます。"
+            "引き継ぐときに「どこから引き継ぎますか」で「⭐ 基本の医師条件」を選びます。年間の当直回数は、引き継ぎとは別に、保存してある分がいつも自動で読み込まれます。"
             "先生が入れ替わったら、基本も登録し直してください。</dd>"
             "<dt>「1 前月の当直」にExcelを読み込んだのに、何も入らない</dt><dd>今月（これから作る月・期間）の掲示用Excelを読み込んでいないか確認してください。1には、前回作った当直表の掲示用Excel（ふつうは前月の分）を入れます。前月から今月にまたがる当直表（例：12/1〜1/3）なら、今月の日付の分は自動で2に入ります。</dd>"
             "<dt>アプリが起動しない・エラーが出る</dt><dd>表示されたエラーの内容を控えて、管理担当者に連絡してください。</dd></dl>")
@@ -8710,7 +8900,7 @@ with staff_box_roster:
                     if _co_src:
                         st.caption(f"この医師条件（先生の名前・回数・勤務間隔・翌日PM duty・希望優先度・備考など）を、{year}年{month}月用に引き継ぎます。"
                                    "月ごとに変わる NG日・希望日・先生からのコメントは空になります。今の画面の医師条件は置き換わります。"
-                                   "年間の当直回数は、どちらを選んでも途中保存から引き継ぎます。")
+                                   "年間の当直回数は、ここでは引き継ぎません（「📊 年間の当直回数」に、保存してある分がいつも自動で読み込まれます）。")
                         if _co_src == "prev" and (int(_co_data.get("year", 0)), int(_co_data.get("month", 0))) == (year, month):
                             st.warning(f"途中保存は{year}年{month}月（今選んでいる月と同じ）の作業です。NG日なども含めて続きから作業する場合は、"
                                        "上の帯の「📂 前回の作業の続きから始める」を使ってください。")
@@ -9331,6 +9521,7 @@ if work_save_request:
     _slot.markdown("<span class='work-save-note busy fresh'>💾 途中保存しています…</span>", unsafe_allow_html=True)
     try:
         work_state_save(work_snapshot)
+        annual_store_autosave(year, month)   # 年間の回数に、まだ保存していない分があれば一緒に保存する
         st.session_state["work_save_note"] = remote_now()[-8:-3]
         st.session_state["work_restore_pick_newest"] = True   # 「前回の作業の続きから始める」で、今保存したものを選んだ状態にする
         st.session_state.pop("work_restore_note", None)
