@@ -968,11 +968,11 @@ holiday_total_placeholder.metric("🏥 埋める必要がある枠", f"{total_sl
 # ==========================================
 # 確定当直：いつも開いた状態で表示する（任意の項目）
 with st.container(key="fixed_section"):
-    section_banner("📅", "期間の前の当直と、期間の決まっている当直", "期間の前（前月末など）の当直（勤務間隔の確認用）と、期間中すでに担当が決まっている当直を入れます", "任意", anchor="sec-fixed")
+    section_banner("📅", "期間の前の当直と、期間中の決まっている当直", "期間の前（前月末など）の当直（勤務間隔の確認用）と、期間中すでに担当が決まっている当直を入れます", "任意", anchor="sec-fixed")
     with st.expander("入力例：書き方と扱い", expanded=False):
         st.markdown("""
 - **1 期間の前の当直**は、実際に行われた当直です。期間の初めの勤務間隔の確認だけに使い、当直案には入りません。前月の掲示用Excel（手直ししたものでも可）を読み込むと、期間の前の分が表に入ります。
-- **2 期間の決まっている当直**は、当直案にそのまま入ります。NG日や翌日PM duty（宿直を外す曜日）よりも優先され、回数の上限を超える場合も、そのまま入ります。
+- **2 期間中の決まっている当直**は、当直案にそのまま入ります。NG日や翌日PM duty（宿直を外す曜日）よりも優先され、回数の上限を超える場合も、そのまま入ります。
 - 担当する先生は、表の先生の欄をクリックすると出る一覧（医師条件の名前）から選びます。未確定の枠は空欄で構いません。
 - 期間の前だけ勤務した先生など、医師条件にいない先生は、1の表の下の「選びたい先生が、名前の一覧に出てこないとき」で名前を入れると選べます。
 - 同じ日・同じ枠を2人以上で担当する場合は、同じ日付の行を足して、もう1人を選びます。
@@ -985,7 +985,7 @@ with st.container(key="fixed_section"):
     fixed_csv_template = table_xlsx(pd.DataFrame(columns=fixed_columns), "確定当直", text_cols=fixed_columns, blank_rows=200)
     edited_fixed_df = fixed_section_ui(
         restored_state, P.start, P.end, year, month,
-        {"prev_title": "期間の前の当直", "cur_title": "期間の決まっている当直", "prev_word": "期間の前", "cur_word": "期間中",
+        {"prev_title": "期間の前の当直", "cur_title": "期間中の決まっている当直", "prev_word": "期間の前", "cur_word": "期間中",
          "prev_desc": "期間の初めの勤務間隔の確認だけに使います（当直案には入りません）。前月の掲示用Excel（手直ししたものでも可）を読み込むだけです。",
          "who": "期間の前だけ勤務した先生など", "prev_rows": f"期間の前{FIXED_PAD_DAYS}日分"},
         P.example(), fixed_csv_template)
