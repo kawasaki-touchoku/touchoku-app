@@ -450,8 +450,21 @@ def _fixed_take_file(f, which, start, end, year, month, words):
     take, keep = (new_prev, old_cur) if which == "prev" else (new_cur, old_prev)
     if which == "cur" and old_cur is not None:
         keep = pd.concat([old_prev, old_cur], ignore_index=True)   # 今月の分は、表に入力済みの分に足す（同じ日・同じ枠・同じ先生は1つにまとまる）
+    # 1（前月）に入れたファイルに、今月（期間中）の日付の当直もあるとき：その分は2に足す
+    # （例：前回の当直表が年末年始の1/3までで、今回1月を作るとき、1/1〜1/3 の当直は今月の決まっている当直として入れる）
+    moved = ""
+    if which == "prev" and new_cur is not None and not new_cur.empty:
+        has = [any(clean_text(r[s_]) for s_ in FIXED_SLOT_COLUMNS) for _, r in new_cur.iterrows()]
+        moved_rows = new_cur[has]
+        if not moved_rows.empty:
+            keep = pd.concat([x for x in (old_cur, moved_rows) if x is not None and not x.empty], ignore_index=True)
+            ds = sorted(d for d in (parse_shift_date(v, year, month) for v in moved_rows["日付"]) if d)
+            span = f"{ds[0].month}/{ds[0].day}" + (f"〜{ds[-1].month}/{ds[-1].day}" if ds[-1] != ds[0] else "") if ds else ""
+            moved = f"{span} の当直は{words['cur_word']}の日付なので、「2 {words['cur_title']}」に足しました。"
     got = int(sum(any(clean_text(r[s_]) for s_ in FIXED_SLOT_COLUMNS) for _, r in take.iterrows())) if take is not None else 0
-    if not got:
+    if not got and moved:
+        take = new_prev   # 前月の分はなくても、今月の分だけ2に足す
+    elif not got:
         word = words["prev_word"] if which == "prev" else words["cur_word"]
         st.session_state[f"fixed_note_{which}"] = ("warning", f"このファイルには、{word}の日付の当直がありませんでした（{f.name}）。")
         return
@@ -459,7 +472,8 @@ def _fixed_take_file(f, which, start, end, year, month, words):
     st.session_state["fixed_rows"] = fixed_merge_into_days(pd.concat(parts, ignore_index=True) if parts else take, start, end, year, month)
     st.session_state.pop("fixed_current", None)
     st.session_state["fixed_editor_gen"] = st.session_state.get("fixed_editor_gen", 0) + 1
-    st.session_state[f"fixed_note_{which}"] = ("success", (note or f"{f.name} を読み込みました。") + (f"（{words['prev_word']}の分だけを使いました）" if which == "prev" else f"（{words['cur_word']}の分だけを、表に足しました）"))
+    st.session_state[f"fixed_note_{which}"] = ("success", (note or f"{f.name} を読み込みました。") + (((f"（{words['prev_word']}の分を1に入れました）" if got else f"（{words['prev_word']}の日付の当直はありませんでした）") + moved)
+                                                if which == "prev" else f"（{words['cur_word']}の分だけを、表に足しました）"))
 
 
 def fixed_section_ui(restored_state, start, end, year, month, words, example, template_bytes):
@@ -546,6 +560,7 @@ def fixed_section_ui(restored_state, start, end, year, month, words, example, te
     with prev_table:
         st.caption(f"{words['prev_rows']}の日付が並んでいます（読み込んだ内容も入ります。ここで直すこともできます）。")
     out_prev = editor(prev_part, "fixed_prev_editor", prev_table, 300)
+    prev_table.caption("同じ日・同じ枠を2人で担当した日は、表の下の「＋」で同じ日付の行を足して、もう1人を選んでください。")
     with prev_extra:
         # 前月（期間の前）だけ勤務した先生：困ったときに開く欄にする（医師条件の「➕ 先生を追加する」と混ざらないように）
         with st.expander(f"選びたい先生が、名前の一覧に出てこないとき（{words['who']}）", expanded=False):
@@ -8056,7 +8071,9 @@ def manual_page():
             + _ug_band("📅 前月の当直と、今月の決まっている当直", orange=True, tag="任意")
             + _ug_step(None, "前月の当直を入れる", "1 前月の当直",
                        ["前月の掲示用Excel（手直ししたもの）を読み込みます。前月の分が表に入ります（表で直すこともできます）。",
-                        "実際に行われた当直なので、当直案には入らず、月初の勤務間隔の確認だけに使います。"], optional=True)
+                        "実際に行われた当直なので、当直案には入らず、月初の勤務間隔の確認だけに使います。",
+                        "読み込んだExcelに今月の日付の当直も入っていれば（例：前回の当直表が年末年始の1/3までで、今回1月を作るとき）、その分は自動で「2 今月の決まっている当直」に入ります。"
+                        "期間指定版で1/4からの期間を作るときは、1/3までの当直はすべて「1 期間の前の当直」に入ります。"], optional=True)
             + _ug_step(None, "今月の決まっている当直を入れる", "2 今月の決まっている当直",
                        ["今月の日付が並んだ表で、担当がもう決まっている当直だけ、先生を選んで入れます。",
                         "当直案にそのまま入ります（NG日より優先）。ファイル（CSV・Excel）から読み込むこともできます。"],
