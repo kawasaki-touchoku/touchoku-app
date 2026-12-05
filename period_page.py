@@ -1787,18 +1787,19 @@ if len(staff_df) > 0:
                     ".st-key-alert_box [data-testid='stNumberInput'] input{padding-left:.6rem}</style>", unsafe_allow_html=True)
         with st.container(key="alert_box"):
             st.markdown("<div class='alert-h'>⚠ アラートの基準（回数が多い枠を赤く表示）</div>"
-                        "<div class='alert-d'>医師別の当直一覧の右端の回数が、この数以上になった枠を赤く囲みます。"
-                        "「グループ内の差」は、同じグループのふつうの回数より、この数以上多い・少ない先生の「合計」に▲▼をつけます。0にした項目はアラートを出しません。</div>",
+                        "<div class='alert-d'>医師別の当直一覧の右端の回数が、この数以上になった枠を赤く囲みます。0にした項目はアラートを出しません。</div>",
                         unsafe_allow_html=True)
-            _spec = [1] * len(MATRIX_COUNT_ALERTS) + [0.5, 1.2]
+            _akeys = [_k for _k in MATRIX_COUNT_ALERTS if _k != 'group_diff']   # グループ内の差は、下の別の段
+            _spec = [1] * len(_akeys) + [0.5, 1.2]
             try:
                 _acols = st.columns(_spec, vertical_alignment="bottom")
             except TypeError:   # 古いStreamlitで vertical_alignment が使えない場合
                 _acols = st.columns(_spec)
-            for _col, _k in zip(_acols, MATRIX_COUNT_ALERTS):
+            for _col, _k in zip(_acols, _akeys):
                 _col.number_input(f"{MATRIX_ALERT_LABELS[_k]}（回以上）", min_value=0, max_value=31, step=1, key=f"alert_{_k}")
             _acols[-1].button("初期設定に戻す", key="alert_reset", on_click=_reset_alerts,
-                              help="宿直4回以上・休日3回以上・グループ内の差2回以上に戻します（ほかは0＝アラートなし）")
+                              help="宿直4回以上・休日3回以上・グループ内の差（中央値との差）1回以上に戻します（ほかは0＝アラートなし）")
+            group_diff_setting_ui()   # 👥 グループ内の差（ほかのアラートとは別の段）
         alert_limits = {_k: int(st.session_state.get(f"alert_{_k}", _v) or 0) for _k, _v in MATRIX_COUNT_ALERTS.items()}
         _alerts = count_alert_messages(matrix_rows, alert_limits)
         _gnotes = annotate_group_diff(matrix_rows, staff_df, alert_limits.get('group_diff', 0))   # 同じグループの中で多い・少ない先生
