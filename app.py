@@ -287,7 +287,7 @@ def fixed_date_text(dt, near):
     return f"{dt.year}/{dt.month}/{dt.day}({youbi})"
 
 
-def fixed_merge_into_days(df, start, end, year, month, pad=FIXED_PAD_DAYS):
+def fixed_merge_into_days(df, start, end, year, month, pad=FIXED_PAD_DAYS, pad_after=0):
     """
     確定当直の表に、start の pad 日前〜 end の pad 日後の日付を最初から並べ、そこへ df の内容を入れる。
     ・df は fixed_rows_for_editor でそろえた表（1マス1人）
@@ -306,7 +306,7 @@ def fixed_merge_into_days(df, start, end, year, month, pad=FIXED_PAD_DAYS):
 
     buckets = {}
     dt = start - datetime.timedelta(days=pad)
-    while dt <= end + datetime.timedelta(days=pad):
+    while dt <= end + datetime.timedelta(days=pad_after):   # 翌月（期間の後）の欄はなくしたので、後ろは並べない
         buckets[dt] = [blank(dt)]
         dt += datetime.timedelta(days=1)
     leftovers = []
@@ -321,6 +321,8 @@ def fixed_merge_into_days(df, start, end, year, month, pad=FIXED_PAD_DAYS):
         if dt is None:
             leftovers.append(row)
             continue
+        if pad_after == 0 and dt > end:
+            continue   # 翌月（期間の後）の日付の行は使わない（前の途中保存に入っていた分など）
         rows_d = buckets.setdefault(dt, [])
         if has_extra:
             new = dict(row)
@@ -391,99 +393,174 @@ def fixed_from_posting_xlsx(data, file_label):
     return pd.DataFrame(rows, columns=["日付"] + FIXED_SLOT_COLUMNS), note
 
 
-def fixed_duty_table(fixed_file, restored_state, fixed_columns, start, end, year, month, labels, example):
-    """
-    確定当直の表を出し、入力した内容（「区分」の列を除く）を返す。
-    ・表の中身は画面の裏（session_state）に持っておき、CSVや途中保存を読み込んだとき、
-      対象の月（期間）が変わったとき、名前の一覧が変わったときだけ作り直す（入力のたびには作り直さない）
-    ・前後 FIXED_PAD_DAYS 日分の日付は、最初から並べておく
-    ・labels は「区分」の表示（前・中・後）、example は日付の入力例
-    """
-    if fixed_file is not None:
-        src = ("file", fixed_file.name, fixed_file.size)
-    elif restored_state and restored_state.get("fixed_csv"):
-        src = ("restored", hashlib.sha256(restored_state["fixed_csv"].encode("utf-8")).hexdigest())
+FIXED_SECTION_CSS = (
+    "<style>.st-key-fx_prev_box{border:1px solid #d9d4cc;background:#fbfaf8;border-radius:10px;padding:10px 12px}"
+    ".st-key-fx_cur_box{border:1px solid #edc58f;background:#fff;border-radius:10px;padding:10px 12px}"
+    ".fx-h{display:flex;align-items:center;gap:8px;font-weight:800;font-size:1.02rem;color:#24405f;flex-wrap:wrap}"
+    ".fx-n{display:inline-flex;width:22px;height:22px;border-radius:50%;color:#fff;font-size:.78rem;align-items:center;justify-content:center;flex:none}"
+    ".fx-n.g{background:#7a8494}.fx-n.o{background:#d9771a}"
+    ".fx-use{display:inline-block;font-size:.72rem;border-radius:999px;padding:0 8px;font-weight:700}"
+    ".fx-use.g{background:#e4e7ec;color:#4a5568}.fx-use.o{background:#fdebd3;color:#9a5a00}"
+    ".st-key-fx_prev_box [data-testid='stFileUploaderDropzone']{border:1.5px dashed #9fb0cc !important;background:#f7f9fc !important}"
+    ".st-key-fx_prev_box [data-testid='stFileUploaderDropzone'] button{background:#3b5b92 !important}"
+    ".st-key-fx_prev_box [data-testid='stFileUploaderDropzone']::before{content:var(--fx-drop);color:#3b5b92}"
+    ".st-key-fx_cur_box [data-testid='stDataFrame'],.st-key-fx_cur_box [data-testid='stDataFrameResizable']{border:1.5px solid #e0a35a;border-radius:8px}"
+    "</style>")
+
+
+def _fixed_rows_from_file(f):
+    """確定当直のファイル（掲示用ExcelかCSV）を読む。戻り値：(1マス1人の表, 知らせの文)。読めないときは ValueError。"""
+    if str(f.name).lower().endswith(".xlsx"):
+        base, note = fixed_from_posting_xlsx(f.getvalue(), f.name)
     else:
-        src = ("empty",)
+        base, note = parse_fixed_csv(f.getvalue()), None
+        if "日付" not in base.columns:
+            raise ValueError("ファイルに「日付」の列がありません。ひな形の列名を確認してください。")
+    return fixed_rows_for_editor(base), note
+
+
+def _fixed_split(df, start, end, year, month):
+    """確定当直の表を (前月（期間の前）の行, 今月（期間中）の行) に分ける。日付が読めない行は今月のほうに入れる（入力チェックで知らせる）。"""
+    if df is None or df.empty:
+        return df, df
+    dates = [parse_shift_date(v, year, month) if clean_text(v) else None for v in df["日付"]]
+    before = [d is not None and d < start for d in dates]
+    during = [not b and (d is None or d <= end) for b, d in zip(before, dates)]
+    return df[before].reset_index(drop=True), df[during].reset_index(drop=True)
+
+
+def _fixed_take_file(f, which, start, end, year, month, words):
+    """
+    ファイルを読み込んだとき：そのファイルの前月（which="prev"）か今月（which="cur"）の日付の分だけを使い、
+    もう一方の表の内容は今のまま残す。前月の分は読み込んだ内容に置き換え、今月の分は入力済みの分に足す。
+    """
+    try:
+        rows, note = _fixed_rows_from_file(f)
+    except ValueError as e:
+        st.session_state[f"fixed_note_{which}"] = ("error", f"読み込めませんでした。{e}")
+        return
+    except Exception as e:
+        st.session_state[f"fixed_note_{which}"] = ("error", f"読み込めませんでした。詳細：{e}")
+        return
+    new_prev, new_cur = _fixed_split(rows, start, end, year, month)
+    now = st.session_state.get("fixed_current")
+    if now is None:
+        now = st.session_state.get("fixed_rows")
+    old_prev, old_cur = _fixed_split(fixed_rows_for_editor(now), start, end, year, month) if now is not None else (None, None)
+    take, keep = (new_prev, old_cur) if which == "prev" else (new_cur, old_prev)
+    if which == "cur" and old_cur is not None:
+        keep = pd.concat([old_prev, old_cur], ignore_index=True)   # 今月の分は、表に入力済みの分に足す（同じ日・同じ枠・同じ先生は1つにまとまる）
+    got = int(sum(any(clean_text(r[s_]) for s_ in FIXED_SLOT_COLUMNS) for _, r in take.iterrows())) if take is not None else 0
+    if not got:
+        word = words["prev_word"] if which == "prev" else words["cur_word"]
+        st.session_state[f"fixed_note_{which}"] = ("warning", f"このファイルには、{word}の日付の当直がありませんでした（{f.name}）。")
+        return
+    parts = [x for x in (take, keep) if x is not None and not x.empty]
+    st.session_state["fixed_rows"] = fixed_merge_into_days(pd.concat(parts, ignore_index=True) if parts else take, start, end, year, month)
+    st.session_state.pop("fixed_current", None)
+    st.session_state["fixed_editor_gen"] = st.session_state.get("fixed_editor_gen", 0) + 1
+    st.session_state[f"fixed_note_{which}"] = ("success", (note or f"{f.name} を読み込みました。") + (f"（{words['prev_word']}の分だけを使いました）" if which == "prev" else f"（{words['cur_word']}の分だけを、表に足しました）"))
+
+
+def fixed_section_ui(restored_state, start, end, year, month, words, example, template_bytes):
+    """
+    確定当直の欄（2つに分ける）。入力した内容（前月と今月を合わせた表）を返す。
+    1 前月（期間の前）の当直：実際に行われた当直。勤務間隔の確認だけに使う。掲示用Excelを読み込む（表で直すこともできる）
+    2 今月（期間中）の決まっている当直：当直案にそのまま入る。日付が全部並んだ表に名前を選んで入れる（ファイルからも読める）
+    表の中身は画面の裏（session_state）に持っておき、途中保存を読み込んだとき・ファイルを読み込んだとき・月（期間）が変わったとき・
+    名前の一覧が変わったときだけ作り直す（入力のたびには作り直さない）。翌月（期間の後）の欄はない。
+    words：prev_title, cur_title, prev_word, cur_word, prev_desc, who（前月だけ勤務した先生など）
+    """
+    st.markdown(FIXED_SECTION_CSS, unsafe_allow_html=True)
     args = (start, end, year, month)
+    src = ("restored", hashlib.sha256(restored_state["fixed_csv"].encode("utf-8")).hexdigest()) if restored_state and restored_state.get("fixed_csv") else ("empty",)
     if st.session_state.get("fixed_src") != src or "fixed_rows" not in st.session_state:
-        st.session_state.pop("fixed_load_note", None)
-        if src[0] == "file" and str(fixed_file.name).lower().endswith(".xlsx"):
-            try:
-                base, note = fixed_from_posting_xlsx(fixed_file.getvalue(), fixed_file.name)
-            except ValueError as e:
-                st.error(f"確定当直ファイルの読み込みに失敗しました。{e}")
-                st.stop()
-            st.session_state["fixed_load_note"] = note
-        elif src[0] == "file":
-            try:
-                base = parse_fixed_csv(fixed_file.getvalue())
-            except Exception as e:
-                st.error(f"確定当直ファイルの読み込みに失敗しました。詳細: {e}")
-                st.stop()
-            if "日付" not in base.columns:
-                st.error("確定当直のファイルに「日付」の列がありません。ひな形の列名を確認してください。")
-                st.stop()
-        elif src[0] == "restored":
-            base = parse_fixed_csv(restored_state["fixed_csv"].encode("utf-8"))
-        else:
-            base = pd.DataFrame(columns=fixed_columns)
+        base = parse_fixed_csv(restored_state["fixed_csv"].encode("utf-8")) if src[0] == "restored" else pd.DataFrame(columns=["日付"] + FIXED_SLOT_COLUMNS)
         st.session_state["fixed_rows"] = fixed_merge_into_days(fixed_rows_for_editor(base), *args)
         st.session_state["fixed_src"] = src
         st.session_state["fixed_window_args"] = args
         st.session_state.pop("fixed_current", None)
+        for k in ("fixed_file_src_prev", "fixed_file_src_cur", "fixed_note_prev", "fixed_note_cur"):
+            st.session_state.pop(k, None)
         st.session_state["fixed_editor_gen"] = st.session_state.get("fixed_editor_gen", 0) + 1
     elif st.session_state.get("fixed_window_args") != args:
-        # 月（期間）を変えたとき：入力済みの内容はそのままで、前後の日付を並べ直す
+        # 月（期間）を変えたとき：入力済みの内容はそのままで、日付を並べ直す
         st.session_state["fixed_window_args"] = args
         commit_fixed_current()
-    base = st.session_state["fixed_rows"]
-    if st.session_state.get("fixed_load_note") and src[0] == "file":
-        st.success(st.session_state["fixed_load_note"])
 
+    gen_up = st.session_state.get("uploader_gen", 0)
+    col1, col2 = st.columns(2)
+    with col1, st.container(key="fx_prev_box"):
+        st.markdown(f"<style>.st-key-fx_prev_box{{--fx-drop:'📄⬇　{words['prev_word']}の掲示用Excelをドラッグ＆ドロップ'}}</style>"
+                    f"<div class='fx-h'><span class='fx-n g'>1</span>{words['prev_title']}<span class='fx-use g'>実際に行われた当直</span></div>",
+                    unsafe_allow_html=True)
+        st.caption(words["prev_desc"])
+        up_prev = st.file_uploader(f"{words['prev_word']}の掲示用Excel", type=["xlsx", "csv"], key=f"fixed_prev_file_{gen_up}",
+                                   label_visibility="collapsed")
+        prev_note = st.container()
+        prev_table = st.container()
+        prev_extra = st.container()
+    with col2, st.container(key="fx_cur_box"):
+        st.markdown(f"<div class='fx-h'><span class='fx-n o'>2</span>{words['cur_title']}<span class='fx-use o'>当直案にそのまま入る</span></div>",
+                    unsafe_allow_html=True)
+        st.caption("担当がもう決まっている当直だけを入れます。NG日より優先されます。先生の欄をクリックすると、名前の一覧が出ます。")
+        cur_table = st.container()
+        with st.expander("📂 ファイル（CSV・Excel）から読み込む場合", expanded=False):
+            st.caption(f"読み込んだファイルの、{words['cur_word']}の日付の分だけを、上の表に足します（入力済みの分は消えません）。")
+            up_cur = st.file_uploader("確定当直のファイル", type=["xlsx", "csv"], key=f"fixed_cur_file_{gen_up}", label_visibility="collapsed")
+            st.download_button("📥 確定当直のひな形（Excel）をダウンロード", template_bytes, file_name="確定当直_ひな形.xlsx", mime=XLSX_MIME,
+                               key="fixed_template_dl")
+        cur_note = st.container()
+
+    # 読み込んだファイル（新しく選んだときだけ使う）
+    for which, f in (("prev", up_prev), ("cur", up_cur)):
+        fsrc = (f.name, f.size, gen_up) if f is not None else None
+        if fsrc and st.session_state.get(f"fixed_file_src_{which}") != fsrc:
+            st.session_state[f"fixed_file_src_{which}"] = fsrc
+            _fixed_take_file(f, which, start, end, year, month, words)
+    for which, box, f in (("prev", prev_note, up_prev), ("cur", cur_note, up_cur)):
+        note = st.session_state.get(f"fixed_note_{which}")
+        if note and f is not None:   # ファイルを外したら、知らせも消す
+            getattr(box, note[0])(note[1])
+
+    base = st.session_state["fixed_rows"]
     # 担当医師は、医師条件の名前（と「表で選べるようにする」で入れた名前）から選ぶ
     names = list(dict.fromkeys(
         list(st.session_state.get("fixed_name_options", []))
         + list(st.session_state.get("fixed_extra_names", []))
         + [v for s_ in FIXED_SLOT_COLUMNS for v in base[s_].tolist() if v]))
-    st.markdown("<div class='fx-table-h'>✏️ 確定当直の表<span>方法1はここに入力します。方法2で読み込んだ内容も、ここに入ります。</span></div>",
-                unsafe_allow_html=True)
-    st.caption(f"ほかの日付は、表の下の「＋」で行を足して日付（例：{example}）を入力します。")
+
+    def editor(part, key, box, height):
+        view = part.copy()
+        for s_ in FIXED_SLOT_COLUMNS:
+            view[s_] = view[s_].astype(object).where(view[s_] != "", None)
+        config = {"日付": st.column_config.TextColumn("日付", help=f"例：{example}")}
+        config.update({s_: st.column_config.SelectboxColumn(s_, options=names, help="担当する先生を一覧から選びます。消すときはマスを選んで Delete キー。")
+                       for s_ in FIXED_SLOT_COLUMNS})
+        config.update({c: st.column_config.TextColumn(c) for c in view.columns if c not in config})
+        with box:
+            return st.data_editor(view, num_rows="dynamic", use_container_width=True, height=height, hide_index=True,
+                                  column_config=config, key=f"{key}_{st.session_state.get('fixed_editor_gen', 0)}")
+
+    prev_part, cur_part = _fixed_split(base, start, end, year, month)
+    with prev_table:
+        st.caption(f"{words['prev_rows']}の日付が並んでいます（読み込んだ内容も入ります。ここで直すこともできます）。")
+    out_prev = editor(prev_part, "fixed_prev_editor", prev_table, 300)
+    with prev_extra:
+        # 前月（期間の前）だけ勤務した先生：困ったときに開く欄にする（医師条件の「➕ 先生を追加する」と混ざらないように）
+        with st.expander(f"選びたい先生が、名前の一覧に出てこないとき（{words['who']}）", expanded=False):
+            st.caption(f"医師条件にいない先生の名前を入れると、この表で選べるようになります（{words['cur_word']}の当直案には入りません）。")
+            c_in, c_btn = st.columns([3, 2], vertical_alignment="center")
+            with c_in:
+                st.text_input("先生の名前", key="fixed_extra_input", placeholder="例：佐藤", label_visibility="collapsed")
+            with c_btn:
+                st.button("表で選べるようにする", key="fixed_extra_add", on_click=add_fixed_extra_name, use_container_width=True)
     if not st.session_state.get("fixed_name_options"):
-        st.caption("先に下の「医師条件」に先生の名前を入れると、ここで名前を選べるようになります。")
+        cur_table.caption("先に下の「医師条件」に先生の名前を入れると、ここで名前を選べるようになります。")
+    out_cur = editor(cur_part, "fixed_editor", cur_table, 420)
+    cur_table.caption(f"同じ日・同じ枠を2人以上で担当する場合は、表の下の「＋」で同じ日付の行を足して、もう1人を選んでください。ほかの日付は「＋」で行を足して日付（例：{example}）を入れます。")
 
-    view = base.copy()
-    view.insert(1, FIXED_KUBUN_COLUMN, [fixed_kubun(v, start, end, year, month, labels) for v in view["日付"]])
-    for s_ in FIXED_SLOT_COLUMNS:
-        view[s_] = view[s_].astype(object).where(view[s_] != "", None)
-    config = {
-        "日付": st.column_config.TextColumn("日付", help=f"例：{example}"),
-        FIXED_KUBUN_COLUMN: st.column_config.TextColumn(FIXED_KUBUN_COLUMN, disabled=True,
-                                                        help=f"日付から自動で表示します（{labels[0]}／{labels[1]}／{labels[2]}）。"),
-    }
-    config.update({s_: st.column_config.SelectboxColumn(s_, options=names, help="担当する先生を一覧から選びます。消すときはマスを選んで Delete キー。")
-                   for s_ in FIXED_SLOT_COLUMNS})
-    config.update({c: st.column_config.TextColumn(c) for c in view.columns if c not in config})
-    with st.container(key="fixed_table_box"):   # 方法1と同じ青い枠で囲む（手で入れる場所だと分かるように）
-        cur = st.data_editor(
-            view, num_rows="dynamic", use_container_width=True, height=420, hide_index=True,
-            column_config=config, key=f"fixed_editor_{st.session_state.get('fixed_editor_gen', 0)}",
-        )
-    st.caption("同じ日・同じ枠を2人以上で担当する場合は、表の下の「＋」で同じ日付の行を足して、もう1人を選んでください。")
-
-    # 前月・翌月（期間の前後）だけ勤務した先生：困ったときに開く欄にする（医師条件の「➕ 先生を追加する」と混ざらないように）
-    rng = "前月・翌月" if labels[1] == "今月" else "期間の前後"
-    who = "前月だけ勤務した先生など" if labels[1] == "今月" else "期間の前だけ勤務した先生など"
-    with st.expander(f"選びたい先生が、名前の一覧に出てこないとき（{who}）", expanded=False):
-        st.caption(f"医師条件にいない先生の名前を入れると、表で選べるようになります。**{rng}の日付だけ**に使えます（{labels[1]}の当直案には入りません）。")
-        c_in, c_btn = st.columns([3, 2], vertical_alignment="center")
-        with c_in:
-            st.text_input("先生の名前", key="fixed_extra_input", placeholder="例：佐藤", label_visibility="collapsed")
-        with c_btn:
-            st.button("表で選べるようにする", key="fixed_extra_add", on_click=add_fixed_extra_name, use_container_width=True)
-        st.caption(f"{labels[1]}の先生を増やすときは、下の医師条件の「➕ 先生を追加する」を使います。")
-
-    cur = cur.drop(columns=[FIXED_KUBUN_COLUMN], errors="ignore").reset_index(drop=True)
+    cur = pd.concat([out_prev, out_cur], ignore_index=True)
     for c in cur.columns:
         cur[c] = cur[c].map(lambda v: "" if v is None or (not isinstance(v, str) and pd.isna(v)) else str(v).strip())
     cur = cur.astype(str)
@@ -1275,7 +1352,7 @@ def matrix_legend_html(alerts=None):
         legend.append(f'<span><i style="background:{bg};color:{fg}">{s}</i></span>')
     legend.append(f'<span><i style="box-shadow:inset 0 0 0 3px {MATRIX_WISH_FRAME}">&nbsp;&nbsp;&nbsp;</i>茶色の枠：希望日が通った当直</span>')
     legend.append('<span><i style="background:#fdf1f1">&nbsp;</i>薄い赤の列：土日祝・休日にした日</span>')
-    legend.append('<span><i style="background:#e2daf2">&nbsp;</i>薄紫：前後の月（前月末・翌月初めなど）の確定当直との勤務間隔のため、入れない日</span>')
+    legend.append('<span><i style="background:#e2daf2">&nbsp;</i>薄紫：前月末（期間の前）の当直との勤務間隔のため、入れない日</span>')
     legend.append('<span><i style="background:linear-gradient(#e2daf2,#e2daf2) left top/100% 50% no-repeat,#fdf1f1;line-height:1">&nbsp;<br>&nbsp;</i>'
                   '上半分だけ薄紫：休日の日直だけ入れない日（下半分だけ薄紫＝宿直だけ入れない日）。日直がからむ組み合わせは「宿⇔日・日⇔日 間隔下限」で空けるため</span>')
     legend.append('<span><i style="color:#c0392b">×</i>当直NG（平日は宿直NG）</span>')
@@ -1940,7 +2017,7 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
     s6.value = '💬📝'; s6.border = Border()
     s8 = legend_line(8, 'NG人数の行（見出しのすぐ下）：その日にNGの先生の数（翌日PM dutyで宿直を外す先生・薄紫のマスの先生を含む）。休日は「日直NG／宿直NG」の人数')
     s8.value = 3; s8.fill = fill('#FFD2A1'); s8.font = Font(bold=True, color='7A3A00')
-    legend_line(10, '薄紫：前後の月（前月末・翌月初めなど）の確定当直との勤務間隔のため、入れない日').fill = fill('#E2DAF2')
+    legend_line(10, '薄紫：前月末（期間の前）の当直との勤務間隔のため、入れない日').fill = fill('#E2DAF2')
     legend_line(11, '上半分だけ薄紫：休日の日直だけ入れない日（下半分だけ薄紫＝宿直だけ入れない日）。日直がからむ組み合わせは「宿⇔日・日⇔日 間隔下限」で空けるため').fill = half_fill('E2DAF2', 'FDF1F1')
     legend_line(3, '下半分だけ黄色：休日の翌日PM dutyの日。宿直は外し、日直には入れる（×の意味は休日のマスと同じ）').fill = PM_HALF_FILL
     if count_alert_text(alerts):
@@ -7955,7 +8032,7 @@ def manual_page():
             "<h4>画面のつくり</h4>"
             + _ug_step("上", "いちばん上の紺色の帯", "", ["「💾 作業を途中保存する」と「📂 前回の作業の続きから始める」があります。スクロールしても、いつも見えています。"])
             + _ug_step("中", "真ん中（上から順に5つの項目）", "",
-                       ["📅 年月・休日・必要人数の設定", "📅 前月・今月・翌月の確定当直（任意・オレンジの見出し）",
+                       ["📅 年月・休日・必要人数の設定", "📅 前月の当直と、今月の決まっている当直（任意・オレンジの見出し）",
                         "👩‍⚕️ 先生ごとの条件（① 名簿と医師条件 → ② NG日 → ③ 医師条件の調整 → ④ 当直の枠は足りそう？）",
                         "📊 年間の当直回数（任意）", "🎯 当直案の作成・確認"], tip="上から順に進めれば、1か月分の作業が終わります。")
             + _ug_step("下", "いちばん下の紺色の帯", "", ["「🚀 当直案を作成」ボタンと、「医師条件」「NG日」「結果」へ移動するボタン、作成結果（未決定の枠の数）があります。"])
@@ -7964,7 +8041,7 @@ def manual_page():
             "<h4>大事なこと</h4><ul>"
             "<li>画面に入れた内容は、しばらく使わないと消えます。作業の区切りごとに、上の帯の<b>「💾 作業を途中保存する」</b>を押してください。</li>"
             "<li>作った当直案は途中保存に入りません。気に入った案は、Excel（医師別の当直一覧と掲示用のExcel）でダウンロードしてください。</li>"
-            "<li><b>手直しした掲示用Excelは、毎月手元に残してください。</b>翌月の確定当直と、年間の当直回数の集計に、そのまま読み込めます。</li></ul>")
+            "<li><b>手直しした掲示用Excelは、毎月手元に残してください。</b>翌月の「1 前月の当直」と、年間の当直回数の集計に、そのまま読み込めます。</li></ul>")
     if t_flow:
         _ug("<div class='lead'>毎月の作業は、アプリの画面を<b>上から順に</b>進めれば終わります。紺色・オレンジの帯は、アプリの見出しの帯と同じ名前です。</div>"
             + _ug_band("📅 年月・休日・必要人数の設定")
@@ -7976,12 +8053,14 @@ def manual_page():
                         "<b>休日にする</b>：病院独自の休みなど、平日でも休日と同じ扱いにする日（日直の枠ができます）。",
                         "<b>別途決定</b>：年末年始など、別の方法で当番を決める日（この日の当直は作らず、先生もNGを入れられません）。"])
             + _ug_step(None, "人数を増やす枠", "", ["1つの枠を2名以上にする日があれば、行を足して設定します。"], optional=True)
-            + _ug_band("📅 前月・今月・翌月の確定当直", orange=True, tag="任意")
-            + _ug_step(None, "確定当直を入れる", "",
-                       ["すでに決まっている当直や、前月末・翌月初めの当直を入れます（勤務間隔の計算に使います）。",
-                        "<b>方法1</b>：「✏️ 確定当直の表」に直接入れる（前後7日分の日付は並んでいるので、先生を選ぶだけ）。",
-                        "<b>方法2</b>：前月の掲示用Excel（手直ししたもの）を読み込む。重なった日は、あとから読み込んだ方が使われます。"],
-                       tip="確定当直に入れるのは、ふつうは<b>前月</b>の掲示用Excelです。", optional=True)
+            + _ug_band("📅 前月の当直と、今月の決まっている当直", orange=True, tag="任意")
+            + _ug_step(None, "前月の当直を入れる", "1 前月の当直",
+                       ["前月の掲示用Excel（手直ししたもの）を読み込みます。前月の分が表に入ります（表で直すこともできます）。",
+                        "実際に行われた当直なので、当直案には入らず、月初の勤務間隔の確認だけに使います。"], optional=True)
+            + _ug_step(None, "今月の決まっている当直を入れる", "2 今月の決まっている当直",
+                       ["今月の日付が並んだ表で、担当がもう決まっている当直だけ、先生を選んで入れます。",
+                        "当直案にそのまま入ります（NG日より優先）。ファイル（CSV・Excel）から読み込むこともできます。"],
+                       tip="1に入れるのは<b>前月</b>の掲示用Excelです。作る月の掲示用Excelを入れても、今月の分は使いません。", optional=True)
             + _ug_band("👩‍⚕️ 先生ごとの条件（NG日・回数など）")
             + _ug_step(1, "以前の医師条件の取り込み・医師の追加（外す）", "",
                        ["<b>方法1</b>：新しい月なら<b>「📋 前月の医師条件を引き継ぐ」</b>を押します。前月の途中保存の医師条件（回数・間隔・翌日PM duty・グループ・多め希望・備考など）が入り、NG日・希望日・コメントは空になります。年間の当直回数も一緒に引き継ぎます（期間指定版で途中保存した分も合わせます。期間指定版の医師条件は引き継ぎません）。前月が特殊な月だったときは、引き継ぐ元に「⭐ 基本の医師条件」を選べます（基本は③の表の下の「⭐ 基本の医師条件」で、ふつうの月に登録しておきます）。",
@@ -8082,7 +8161,7 @@ def manual_page():
               "<li>病院に貼る形の表（A3横・1枚）です。ICU病棟（循環器）の列と右上の作成日は空けてあるので、ダウンロードしたあとに入れてください。</li>"
               "<li>交代などの手直しは、このExcelで直接して構いません。人数が足りない枠は「未決定」と書かれています。</li>"
               "<li>見えないシート「集計用」は年間の集計に使うので、消さないでください。</li></ul>"
-              "<div class='warn'><b>手直しした掲示用Excelは、毎月手元に残してください。</b>翌月の確定当直（方法2）と、「📊 年間の当直回数」の集計に、そのまま読み込めます。</div></div>"
+              "<div class='warn'><b>手直しした掲示用Excelは、毎月手元に残してください。</b>翌月の「1 前月の当直」と、「📊 年間の当直回数」の集計に、そのまま読み込めます。</div></div>"
             + _ug_band("📊 年間の回数（今月込み）", tag="年間の当直回数を読み込んでいるときだけ")
             + "<div class='part'><ul><li>この当直案を入れた場合の、先生ごとの年間の回数と、平均との差（1か月あたり）です。回数の右の札（月1.6など）は、1か月あたりの回数です。</li></ul></div>")
     if t_period:
@@ -8118,7 +8197,7 @@ def manual_page():
             "<dt>前月が特殊な勤務の月で、その医師条件を引き継ぎたくない</dt><dd>ふつうの月に、③の表の下の「⭐ 今の医師条件を基本として登録する」で基本を登録しておきます。"
             "引き継ぐときに「どこから引き継ぎますか」で「⭐ 基本の医師条件」を選びます。年間の当直回数は、どちらを選んでも途中保存から引き継ぎます。"
             "先生が入れ替わったら、基本も登録し直してください。</dd>"
-            "<dt>確定当直に掲示用Excelを読み込んだら、作る月の分まで入った</dt><dd>作る月（または期間）の掲示用Excelを読み込んでいないか確認してください。確定当直に入れるのは、ふつうは前月の掲示用Excelです。</dd>"
+            "<dt>「1 前月の当直」にExcelを読み込んだのに、何も入らない</dt><dd>作る月（または期間）の掲示用Excelを読み込んでいないか確認してください。1に入れるのは前月の掲示用Excelです（前月の日付の分だけを使います）。</dd>"
             "<dt>アプリが起動しない・エラーが出る</dt><dd>表示されたエラーの内容を控えて、管理担当者に連絡してください。</dd></dl>")
 
 
@@ -8540,50 +8619,28 @@ holiday_total_placeholder.metric("🏥 埋める必要がある枠", f"{total_sl
 # ==========================================
 # 確定当直：いつも開いた状態で表示する（任意の項目）
 with st.container(key="fixed_section"):
-    section_banner("📅", "前月・今月・翌月の確定当直", "すでに決まっている当直や、前月末・翌月初めの当直を入れます", "任意", anchor="sec-fixed")
-    st.info("前月・今月・翌月の、担当者が決まっている当直を入れます。入れ方は2つあります。**どちらか片方で大丈夫です**（両方使うこともできます）。"
-            "前月末の勤務は、月初の勤務間隔の確認に使います。入力がなければ、この項目は飛ばせます。")
-    with st.expander("入力例：確定当直の書き方と扱い", expanded=False):
+    section_banner("📅", "前月の当直と、今月の決まっている当直", "前月末の当直（勤務間隔の確認用）と、今月すでに担当が決まっている当直を入れます", "任意", anchor="sec-fixed")
+    with st.expander("入力例：書き方と扱い", expanded=False):
         st.markdown("""
-- 掲示用Excel（手直ししたものでも可）・CSVのアップロードと、下の表への直接入力のどれでも入力できます。掲示用ExcelのICU病棟の列は読みません。
-- 表には、前月末7日分・今月・翌月はじめ7日分の日付が最初から並んでいます。「区分」の列に ◀前月／今月／翌月▶ を表示します。
-- それ以外の日付（前月1か月分など）は、表の下の「＋」で行を足して `月/日`（例：`11/1`）または `年/月/日` の形で入力するか、ファイル（Excel・CSV）で読み込みます。ファイルの行は、表の同じ日付のところに入ります。
-- 担当する先生は、枠の欄をクリックすると出る一覧（医師条件の名前）から選びます。
-- 前月だけ勤務した先生など、医師条件にいない先生は、表の下の「選びたい先生が、名前の一覧に出てこないとき」を開いて名前を入れ、「表で選べるようにする」を押すと選べるようになります（前月・翌月の日付だけに使えます。当直案には入りません）。
-- 同じ日・同じ枠を2人以上で担当する場合は、同じ日付の行を追加して、もう1人を選びます。ファイルで `佐藤、鈴木` のように「、」で区切って入れた場合は、読み込むと自動で2行に分かれます。
-- 未確定の枠は空欄で構いません。
+- **1 前月の当直**は、実際に行われた当直です。月初の勤務間隔の確認だけに使い、当直案には入りません。前月の掲示用Excel（手直ししたものでも可）を読み込むと、前月の分が表に入ります。
+- **2 今月の決まっている当直**は、当直案にそのまま入ります。NG日や翌日PM duty（宿直を外す曜日）よりも優先され、回数の上限（月上限・休日上限・各枠の上限など）を超える場合も、そのまま入ります。
+- 担当する先生は、表の先生の欄をクリックすると出る一覧（医師条件の名前）から選びます。未確定の枠は空欄で構いません。
+- 前月だけ勤務した先生など、医師条件にいない先生は、1の表の下の「選びたい先生が、名前の一覧に出てこないとき」で名前を入れると選べます。
+- 同じ日・同じ枠を2人以上で担当する場合は、同じ日付の行を足して、もう1人を選びます。ファイルで `佐藤、鈴木` のように「、」で区切って入れた場合は、読み込むと自動で2行に分かれます。
 - 今月の平日に日直を入力する場合は、先に上のカレンダーでその日を「休日にする」にしてください。
-- 「別途決定」にした日（年末年始など）の当番が決まったら、ここに入れておくと、当直案と一覧に表示され、前後の勤務間隔の計算にも使われます。
-- 今月の確定当直は、NG日や翌日PM duty（宿直を外す曜日）よりも優先されます。回数の上限（月上限・休日上限・各枠の上限など）を超える場合も、確定した分はそのまま入ります。
-- ほかの勤務は、確定当直から「宿⇔宿 間隔下限」（日直がからむ組み合わせは「宿⇔日・日⇔日 間隔下限」）以上あけて自動で入れます。確定当直同士の間隔が近すぎる場合は、確定内容をそのまま残し、注意を表示します。
+- 「別途決定」にした日（年末年始など）の当番が決まったら、2に入れておくと、当直案と一覧に表示され、前後の勤務間隔の計算にも使われます。
+- ほかの勤務は、決まっている当直から「宿⇔宿 間隔下限」（日直がからむ組み合わせは「宿⇔日・日⇔日 間隔下限」）以上あけて自動で入れます。
 
-**今月の同じ日・同じ枠を指定した場合、確定当直への入力と「希望優先度100以上」での指定は、どちらも固定され、計算上の扱いは基本的に同じです。両方に入力する必要はありません。**
+**今月の同じ日・同じ枠を指定した場合、2への入力と「希望優先度100以上」での指定は、どちらも固定され、計算上の扱いは基本的に同じです。両方に入力する必要はありません。**
         """)
-
     fixed_columns = ["日付"] + FIXED_SLOT_COLUMNS   # 当直案と同じ並び。平日か休日かは、上のカレンダーで自動的に決まるので入力しない
-    fixed_template_df = pd.DataFrame(columns=fixed_columns)
-    fixed_csv_template = table_xlsx(fixed_template_df, "確定当直", text_cols=fixed_columns, blank_rows=200)   # Excelのひな形（日付が勝手に変わらないよう「文字」の形）
-
-    # 入れ方は2つ：方法1（下の表に直接入力）・方法2（ファイルから読み込む）。医師条件の取り込みと同じ形にする
-    fx_a, fx_or, fx_b = st.columns([10, 1.4, 10])
-    fx_or.markdown("<div class='imp-or'><span>または</span></div>", unsafe_allow_html=True)
-    with fx_a, st.container(key="csvcard_fixedhand"):
-        st.markdown("<div class='csv-card-head blue'><span class='lab'>方法1</span>✏️ 下の表に直接入力する</div>", unsafe_allow_html=True)
-        st.caption(f"前後{FIXED_PAD_DAYS}日分の日付は最初から並んでいます。先生の欄をクリックして、名前を選ぶだけです。")
-        with st.container(key="fixedhand_act"):
-            st.markdown("<div class='fx-go'>⬇ 下の「✏️ 確定当直の表」へ<small>表の先生の欄をクリックすると、名前の一覧が出ます</small></div>",
-                        unsafe_allow_html=True)
-    with fx_b:
-        fixed_file = csv_upload_card(
-            "fixed", "方法2", "📂 ファイルから読み込む",
-            "前月の掲示用Excel（手直ししたものでも可）か、CSVを読み込みます。読み込んだ内容は下の表に入ります。",
-            f"fixed_csv_{st.session_state.get('uploader_gen', 0)}",
-            fixed_csv_template, "確定当直_ひな形.xlsx", "📥 確定当直のひな形（Excel）をダウンロード",
-            file_types=("csv", "xlsx"), drop_text="📄⬇　ここに掲示用ExcelかCSVファイルをドラッグ＆ドロップ")
-
-    edited_fixed_df = fixed_duty_table(fixed_file, restored_state, fixed_columns, datetime.date(year, month, 1),
-                                       datetime.date(year, month, calendar.monthrange(year, month)[1]), year, month,
-                                       ("◀前月", "今月", "翌月▶"), f"{month}/1")
+    fixed_csv_template = table_xlsx(pd.DataFrame(columns=fixed_columns), "確定当直", text_cols=fixed_columns, blank_rows=200)   # Excelのひな形（日付が勝手に変わらないよう「文字」の形）
+    edited_fixed_df = fixed_section_ui(
+        restored_state, datetime.date(year, month, 1), datetime.date(year, month, calendar.monthrange(year, month)[1]), year, month,
+        {"prev_title": "前月の当直", "cur_title": "今月の決まっている当直", "prev_word": "前月", "cur_word": "今月",
+         "prev_desc": "月初の勤務間隔の確認だけに使います（当直案には入りません）。前月の掲示用Excel（手直ししたものでも可）を読み込むだけです。",
+         "who": "前月だけ勤務した先生など", "prev_rows": f"前月末{FIXED_PAD_DAYS}日分"},
+        f"{month}/1", fixed_csv_template)
 
 # ==========================================
 # 先生ごとの条件：① 名簿と医師条件（見るだけ） → ② NG日 → ③ 医師条件の調整 → ④ 足りそう？ の順に、1つの欄にまとめて表示する。
@@ -8684,7 +8741,7 @@ with staff_box_cond:
 - **通常は「1」**を使用します。1〜99は、数字が大きいほど希望を優先しますが、NG日・回数上限・勤務間隔などの範囲内で割り当てます。
 - **100以上は、その先生の希望日すべてを確定当直と同じ扱いにする設定**です。「できれば入りたい」という用途には使わないでください。
 - 確定にした日は、NG日や翌日PM duty（宿直を外す曜日）よりも優先されます。回数の上限を超える場合も、確定した分はそのまま入ります。ほかの勤務は、確定の日から「宿⇔宿 間隔下限」（日直がからむ組み合わせは「宿⇔日・日⇔日 間隔下限」）以上あけて入れます。確定当直同士の間隔が近すぎる場合は、注意を表示します。
-- 一部の勤務だけを確定させたい場合は、上の「📅 前月・今月・翌月の確定当直」へ入力し、希望優先度は通常の値にしてください。
+- 一部の勤務だけを確定させたい場合は、上の「📅 前月の当直と、今月の決まっている当直」の「2 今月の決まっている当直」へ入力し、希望優先度は通常の値にしてください。
 - 指定の誤りや条件の組み合わせによっては作成できない場合があります。作成後に、確定にした日が当直案に入っているか確認してください。
 
 **今月の同じ日・同じ枠を指定した場合、確定当直への入力と「希望優先度100以上」での指定は、どちらも固定され、計算上の扱いは基本的に同じです。両方に入力する必要はありません。**
