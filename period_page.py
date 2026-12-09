@@ -1698,6 +1698,9 @@ result_notice_container = st.container()
 
 staff_df = staff_df[staff_df['先生の名前'].astype(str).str.strip() != '']
 staff_df = staff_df.dropna(subset=['先生の名前']).reset_index(drop=True)
+# 計算用の医師条件は、②のカレンダーでNG日を書き込んだあとの医師条件から作り直す
+# （上の③で作った計算用の医師条件には、そのあと②で書き込むNG日が入っていないため。ここで作り直さないと、②で入れたNG日が当直案に使われない）
+staff_df_calc = apply_group_rules(staff_df, group_rules)
 
 fixed_df, fixed_input_errors = validate_fixed_inputs(edited_fixed_df, staff_df['先生の名前'].tolist(), year, month, custom_holidays)
 if fixed_input_errors:
