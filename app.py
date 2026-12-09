@@ -652,7 +652,7 @@ def prev_month_guard(create_clicked, year, month):
         st.session_state["prev_guard_ok"] = True
 
     def body():
-        st.markdown(f"確定当直の「1 {word}の当直」が空です。このまま作ると、**{prev_end_word(word)}の当直からの勤務間隔**（宿⇔宿・宿⇔日の間隔下限）を確かめられず、"
+        st.markdown(f"確定当直の「1 {word}の当直」が空です。このまま作ると、**{prev_end_word(word)}の当直からの勤務間隔**（医師条件の「宿⇔宿 間隔下限」「宿⇔日・日⇔日 間隔下限」）を確かめられず、"
                     f"{cur_word}の初めに、{prev_end_word(word)}の当直から近すぎる当直が入ることがあります。")
         c1, c2 = st.columns([1.5, 1])
         if c1.button(f"📄 {word}の当直を入れる（欄へ移動）", type="primary", use_container_width=True, on_click=_go_fixed):
