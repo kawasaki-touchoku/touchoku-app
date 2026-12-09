@@ -597,8 +597,8 @@ def fixed_section_ui(restored_state, start, end, year, month, words, example, te
         with prev_warn:
             none_key = prev_none_key(year, month)
             if not st.session_state.get(none_key):
-                st.markdown(FIXED_PREV_EMPTY_CSS + f"<div class='fx-warn'>{words['prev_word']}末の当直がないと、{words['cur_word']}の初めの勤務間隔"
-                            f"（{words['prev_word']}末の当直からの間隔）を確かめられません。{words['prev_word']}の掲示用Excelを入れてください。</div>",
+                st.markdown(FIXED_PREV_EMPTY_CSS + f"<div class='fx-warn'>{prev_end_word(words['prev_word'])}の当直がないと、{words['cur_word']}の初めの勤務間隔"
+                            f"（{prev_end_word(words['prev_word'])}の当直からの間隔）を確かめられません。{words['prev_word']}の掲示用Excelを入れてください。</div>",
                             unsafe_allow_html=True)
             st.checkbox(f"{words['prev_word']}の当直はない（このアプリで初めて作る月など）… チェックすると、この注意は消えます",
                         value=bool(st.session_state.get(none_key)), key=f"{none_key}_cb", on_change=_prev_none_changed, args=(year, month))
@@ -608,6 +608,11 @@ def fixed_section_ui(restored_state, start, end, year, month, words, example, te
         components.html("<script>setTimeout(()=>{const el=window.parent.document.getElementById('sec-fixed');"
                         "if(el)el.scrollIntoView({behavior:'smooth',block:'start'})},400)</script>", height=0)
     return cur.copy()
+
+
+def prev_end_word(word):
+    """「前月末」（通常版）・「期間の前」（期間指定版）。前月の当直の言い方。"""
+    return "前月末" if word == "前月" else "期間の前"
 
 
 def prev_none_key(year, month):
@@ -634,7 +639,7 @@ def prev_month_guard(create_clicked, year, month):
     if not create_clicked or not fixed_prev_missing(year, month):
         return create_clicked
     word = st.session_state.get("fixed_prev_word", "前月")
-    cur_word = "今月" if word == "前月" else "期間"
+    cur_word = "今月" if word == "前月" else "この期間"
 
     def _go_fixed():
         st.session_state["scroll_to_fixed"] = True
@@ -647,14 +652,14 @@ def prev_month_guard(create_clicked, year, month):
         st.session_state["prev_guard_ok"] = True
 
     def body():
-        st.markdown(f"確定当直の「1 {word}の当直」が空です。このまま作ると、**{word}末の当直からの勤務間隔**（宿⇔宿・宿⇔日の間隔下限）を確かめられず、"
-                    f"{cur_word}の初めに、{word}末の当直から近すぎる当直が入ることがあります。")
+        st.markdown(f"確定当直の「1 {word}の当直」が空です。このまま作ると、**{prev_end_word(word)}の当直からの勤務間隔**（宿⇔宿・宿⇔日の間隔下限）を確かめられず、"
+                    f"{cur_word}の初めに、{prev_end_word(word)}の当直から近すぎる当直が入ることがあります。")
         c1, c2 = st.columns([1.5, 1])
         if c1.button(f"📄 {word}の当直を入れる（欄へ移動）", type="primary", use_container_width=True, on_click=_go_fixed):
             st.rerun()
         if c2.button("このまま作る", use_container_width=True, on_click=_force, args=(year, month)):
             st.rerun()
-        st.checkbox(f"{cur_word}は{word}の当直なしで作る（この月は、次から聞きません）", key="prev_guard_none")
+        st.checkbox(f"{cur_word}は、{word}の当直なしで作る（次から聞きません）", key="prev_guard_none")
 
     if hasattr(st, "dialog"):
         st.dialog(f"⚠ {word}の当直が入っていません")(body)()
@@ -684,7 +689,7 @@ def mark_prev_missing_days(days, staff_df, year, month):
     first = datetime.date(int(year), int(month), 1)
     last = first + datetime.timedelta(days=n - 1)
     span = f"{first.month}/{first.day}" + (f"〜{last.month}/{last.day}" if n > 1 else "")
-    return (f"⚠ **{word}の当直が入っていないため、初めの {span} の勤務間隔は、{word}末の当直から確かめていません。** "
+    return (f"⚠ **{word}の当直が入っていないため、初めの {span} の勤務間隔は、{prev_end_word(word)}の当直から確かめていません。** "
             f"{word}末に当直した先生が、続けて入っていないか確認してください（確定当直の「1 {word}の当直」に入れて作り直すと、確かめられます）。")
 
 
@@ -1819,11 +1824,11 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
     gap_limit = (MATRIX_COUNT_ALERTS if alerts is None else alerts).get('min_gap') or 0
     n_sum = len(MATRIX_COUNT_COLUMNS) + (1 if show_gd else 0) + (1 if show_gap else 0)
     pv_n = sum(1 for info in days if info.get('prev_missing'))   # 前月の当直がないまま作った：月の初めの日数
-    pv_word = st.session_state.get("fixed_prev_word", "前月")
+    pv_word = "前月" if st.session_state.get("fixed_prev_word", "前月") == "前月" else "期間前"   # 帯・見出しに入る短い言い方
     head = []
     if pv_n:
         head.append(f'<tr class="pvband"><th class="pvx" colspan="{4 if has_group else 3}"></th>'
-                    f'<th class="pvn" colspan="{pv_n}" title="{pv_word}の当直が入っていないため、{pv_word}末の当直からの勤務間隔を確かめていない日">◀ {pv_word}分なし</th>'
+                    f'<th class="pvn" colspan="{pv_n}" title="{pv_word}の当直が入っていないため、{prev_end_word(pv_word)}の当直からの勤務間隔を確かめていない日">◀ {pv_word}分なし</th>'
                     f'<th class="pvx" colspan="{len(days) - pv_n + n_sum}"></th></tr>')
     head.append(f'<tr><th class="nm">名前</th>{gcol_th}<th class="pmcol">翌日<br>PM duty</th><th class="memo">メモ</th>')
     for info in days:
