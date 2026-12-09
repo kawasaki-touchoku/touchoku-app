@@ -1476,7 +1476,7 @@ def matrix_legend_html(alerts=None):
     _gd = (MATRIX_COUNT_ALERTS if alerts is None else alerts).get('group_diff') or 0
     if _gd:
         legend.append('<span><i style="color:#a14d00;background:#ffe6cc;border-color:#e8892a;border-radius:999px">▲+1</i><i style="color:#1d4f8a;background:#dcebfb;border-color:#4a8bd6;border-radius:999px">▼−1</i>'
-                      f'右端の「中央値との差」：同じグループ（3人以上）の合計の回数の中央値より、{_gd}回以上多い（▲）・少ない（▼）先生</span>')
+                      f'右端の「👥グループ内の差」：同じグループ（3人以上）の合計の回数の中央値より、{_gd}回以上多い（▲）・少ない（▼）先生</span>')
     legend.append('</div>')
     return "".join(legend)
 
@@ -1611,7 +1611,7 @@ def group_diff_setting_ui():
         c1.markdown("<div class='gd-h'>👥 グループ内の差</div>", unsafe_allow_html=True)
         c2.number_input("中央値との差が（回以上）", min_value=0, max_value=31, step=1, key="alert_group_diff")
         c3.markdown("<div class='gd-d'>同じグループ（3人以上）の合計の回数の中央値と比べて、この回数以上ちがう先生に印をつけます（0＝印なし）。<br>"
-                    "<span class='gd-p up'>▲ +1　多い</span><span class='gd-p dn'>▼ −2　少ない</span>← 医師別の当直一覧の右端「中央値との差」の列に出ます</div>",
+                    "<span class='gd-p up'>▲ +1　多い</span><span class='gd-p dn'>▼ −2　少ない</span>← 医師別の当直一覧の右端「👥グループ内の差」の列に出ます</div>",
                     unsafe_allow_html=True)
 
 
@@ -1670,7 +1670,7 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
 .dm tr.short td.nm{color:#c0392b}
 .dm th.miss{background:#fde2e0}
 .dm .sum{padding:0 6px;font-weight:700;min-width:34px}
-.dm .gp{font-size:10.5px;color:#6a7686;font-weight:600;text-align:left;padding:0 6px;white-space:nowrap;max-width:90px;overflow:hidden;text-overflow:ellipsis}
+.dm .gp{font-size:10.5px;color:#6a7686;font-weight:600;text-align:left;padding:0 6px;white-space:nowrap;max-width:112px;overflow:hidden;text-overflow:ellipsis}
 .dm tr.gsep td{border-top:2px solid #9aa4b2}
 .dm .gp b{display:block;font-size:9.5px;color:#2f4a6d;line-height:1.1}
 .dm th.gph{background:#efe3f7;color:#5b2d82;border-left:2px solid #7b8698;line-height:1.2;font-size:11px}
@@ -1716,7 +1716,7 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
         head.append(f'<th{miss_class} style="color:{head_color(info)}">{info.get("label", info["day"])}<br>{info["weekday"]}</th>')
     head.append(''.join(f'<th class="sum" style="{count_cell_css(key, True)}">{label}</th>' for key, label in MATRIX_COUNT_COLUMNS)
                 + ('<th class="sum gph" title="当直と当直のいちばん短い間隔（前月末の当直からも数える）">最小<br>間隔</th>' if show_gap else '')
-                + ('<th class="sum gdh" title="同じグループ（3人以上）の合計の回数の中央値との差">中央値<br>との差</th>' if show_gd else '') + '</tr>')
+                + ('<th class="sum gdh" title="同じグループ（3人以上）の合計の回数の中央値との差">👥グループ<br>内の差</th>' if show_gd else '') + '</tr>')
 
     body = []
     # 日ごとのNG人数（翌日PM dutyを含む）。多い日ほど濃い色にする
@@ -1740,7 +1740,7 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
         gsep = ' class="gsep"' if has_group and idx > 0 and row.get('group', '') != rows[idx - 1].get('group', '') else ''   # グループの境目に太い線
         # グループの最初の行には、そのグループの中央値を小さく出す（比べるグループだけ）
         g_first = idx == 0 or row.get('group', '') != rows[idx - 1].get('group', '')
-        g_mid = f'<b>中央値{row["gmid"]:g}回</b>' if show_gd and g_first and row.get('gmid') is not None else ''
+        g_mid = f'<b>グループの中央値 {row["gmid"]:g}回</b>' if show_gd and g_first and row.get('gmid') is not None else ''
         gst = f' style="background-color:{gcolors[row["group"]]}"' if row.get('group') in gcolors else ''   # グループの色（名前とグループの列だけ）
         gtd = f'<td class="gp"{gst} title="{html_escape(row.get("group", ""))}">{html_escape(row.get("group", ""))}{g_mid}</td>' if has_group else ''
         tr = [f'<tr{gsep}><td class="nm"{gst}>{html_escape(row["name"])}</td>{gtd}<td class="pmcol">{html_escape(row["pm_duty"])}</td>{memo_cell_html(row, tip_up)}']
@@ -2070,7 +2070,7 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
     if gap_col:
         ws.cell(row=header_row, column=gap_col, value='最小\n間隔')
     if gd_col:
-        ws.cell(row=header_row, column=gd_col, value='中央値\nとの差')
+        ws.cell(row=header_row, column=gd_col, value='グループ\n内の差')
     for col in range(1, end_col):
         c = ws.cell(row=header_row, column=col)
         c.alignment = center; c.border = border; c.fill = fill('#E6EBF2')
@@ -2142,7 +2142,7 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
             # グループの最初の行には、中央値も出す（式なので、Excelで当直を直すと中央値も変わる）
             first_in_group = r_idx == header_row + 2 or rows[r_idx - header_row - 3].get('group', '') != g
             gc = ws.cell(row=r_idx, column=group_col,
-                         value=(f'="{g.replace(chr(34), chr(34) * 2)}"&CHAR(10)&"中央値"&{g_median[g]}&"回"' if gd_limit and first_in_group and g in g_median else (g or None)))
+                         value=(f'="{g.replace(chr(34), chr(34) * 2)}"&CHAR(10)&"グループの中央値 "&{g_median[g]}&"回"' if gd_limit and first_in_group and g in g_median else (g or None)))
             gc.font = Font(size=8, bold=True, color='475569')
             if g in gcolors:
                 name_c.fill = fill(gcolors[g]); gc.fill = fill(gcolors[g])
@@ -2399,7 +2399,7 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
         sp = legend_line(14, f'右端の「最小間隔」：当直と当直のいちばん短い間隔（前月末の当直からも数える）。{gap_limit}日以下は赤くし、近すぎる2つの当直のマスを赤い太枠で囲む（作成したときの値）')
         sp.value = '⚠2日'; sp.fill = fill('#FFE3E3'); sp.font = Font(bold=True, color='B42318'); sp.border = gap_border
     if gd_col:
-        sd = legend_line(13, f'右端の「中央値との差」：同じグループ（3人以上）の合計の回数の中央値より、{gd_limit}回以上多い（▲）・少ない（▼）先生')
+        sd = legend_line(13, f'右端の「グループ内の差」：同じグループ（3人以上）の合計の回数の中央値より、{gd_limit}回以上多い（▲）・少ない（▼）先生')
         sd.value = '▲ +1'; sd.fill = fill('#FFE6CC'); sd.font = Font(bold=True, color='A14D00')
     for col in 'ABC':
         lgs.column_dimensions[col].width = 13
@@ -2412,7 +2412,7 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
 
     ws.column_dimensions['A'].width = 14
     if has_group:
-        ws.column_dimensions[get_column_letter(group_col)].width = 10
+        ws.column_dimensions[get_column_letter(group_col)].width = 13   # 「グループの中央値 6回」が入る幅
     ws.column_dimensions[get_column_letter(pm_col)].width = 12
     ws.column_dimensions[get_column_letter(memo_col)].width = 11
     for i in range(len(days)):
@@ -3127,7 +3127,7 @@ def show_schedule_notice(result, messages, alerts=None, group_notes=None, gap_no
                 st.markdown("\n".join("- " + a for a in gap_notes))
             if group_notes:
                 # 同じグループの中で、合計の回数が多い・少ない先生
-                st.markdown("👥 **同じグループの中で、合計の回数が多い・少ない先生がいます**（医師別の当直一覧の右端「中央値との差」の列。基準は「⚠ アラートの基準」の「👥 グループ内の差」で変えられます）")
+                st.markdown("👥 **同じグループの中で、合計の回数が多い・少ない先生がいます**（医師別の当直一覧の右端「👥グループ内の差」の列。基準は「⚠ アラートの基準」の「👥 グループ内の差」で変えられます）")
                 st.markdown("\n".join("- " + a for a in group_notes))
             for message in details:
                 st.markdown(message)
@@ -8750,7 +8750,7 @@ def manual_page():
               "<li>「⏱ 当直の間隔」（下の段）：同じ先生の当直と当直（前月末の当直とのあいだも含む）が、この日数以下のときに、表の右端の「最小間隔」の列に赤い札を出し、"
               "近すぎる2つの当直のマスを赤く囲みます（初期設定は3日）。</li>"
               "<li>「👥 グループ内の差」（下の段）：同じグループ（3人以上）の合計の回数の中央値と比べて、この数以上多い先生に▲、少ない先生に▼の札を、"
-              "表の右端の「中央値との差」の列に出します（初期設定は1回）。NGの日が多いなど、理由が分かるときは計算結果のまとめに出ます。</li></ul></div>"
+              "表の右端の「👥グループ内の差」の列に出します（初期設定は1回）。NGの日が多いなど、理由が分かるときは計算結果のまとめに出ます。</li></ul></div>"
             + "<div class='part'><div class='pt'>表の見方（表のすぐ上の凡例と同じ）</div>" + MATRIX_LEGEND_CSS + matrix_legend_html()
             + "<ul><li><b>右端の回数</b>：病棟・外来／宿直・日直／平日・休日／合計。</li>"
               "<li>マスにカーソルを合わせると、その先生の行と、その日の列がオレンジの線で囲まれます。</li></ul></div>"
