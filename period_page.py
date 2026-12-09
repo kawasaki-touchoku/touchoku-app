@@ -1012,24 +1012,14 @@ with staff_box_roster:
     imp_or.markdown("<div class='imp-or'><span>または</span></div>", unsafe_allow_html=True)
     imp_tmpl = st.container(key="imp_tmpl")   # 「初めての場合：ひな形をダウンロード」（中身はひな形を作ったあとで入れる）
     imp_ask = st.container()   # CSVにNG日・希望日が入っているときの「使う／空にする」と、読み込んだ結果（中身はCSVを読んだあとで入れる）
-    # --- 方法1：途中保存から前月の医師条件を引き継ぐ（管理用パスワードが必要） ---
+    # --- 方法1：保存してある医師条件（前月などの途中保存・⭐ 基本の医師条件）を引き継ぐ（管理用パスワードが必要） ---
     with imp_a, st.container(key="csvcard_carry"):
-        st.markdown("<div class='csv-card-head blue'><span class='lab'>方法1</span>通常版の途中保存から医師条件を引き継ぐ</div>", unsafe_allow_html=True)
+        st.markdown("<div class='csv-card-head blue'><span class='lab'>方法1</span>通常版で保存してある医師条件を引き継ぐ</div>", unsafe_allow_html=True)
         if not remote_is_configured():
             st.caption("保存用のGoogleスプレッドシートの設定をすると使えます。今はファイルのアップロード（方法2）で読み込んでください。")
         else:
             _co_msg = st.session_state.pop("carry_over_message", None)
-            # ボタンの名前：ログイン中は、途中保存してある月を出す（ふつうは前月）
-            _co_name = "前月"
-            if st.session_state.get("remote_admin_ok"):
-                _co_at, _co_data = _normal_work_state_for_carry(year, month)
-                if _co_data and _co_data.get("staff_csv"):
-                    _co_ym = (int(_co_data.get("year", 0)), int(_co_data.get("month", 0)))
-                    _co_prev = (year, month - 1) if month > 1 else (year - 1, 12)
-                    _co_name = f"前月（{_co_ym[1]}月）" if _co_ym == _co_prev else f"{_co_ym[0]}年{_co_ym[1]}月"
-                if base_state_info()[1]:
-                    _co_name = "前月か基本"   # 基本の医師条件があるときは、引き継ぐ元を選べる
-            _co_label = f"📋 {_co_name}の医師条件を引き継ぐ" + "\u200b" * st.session_state.get("carry_over_gen", 0)
+            _co_label = "📋 保存してある医師条件を引き継ぐ" + "\u200b" * st.session_state.get("carry_over_gen", 0)
             st.caption("通常版で「💾 作業を途中保存する」で保存した医師条件（回数・勤務間隔・翌日PM duty・備考など）、または「⭐ 基本の医師条件」を読み込みます。期間の前の月の保存があればその最新、なければいちばん新しい保存を使います。NG日・希望日・先生のコメントは空になります。")
             _co_act = st.container(key="carry_act")   # ボタンを入れる白い枠（方法2のドロップ枠と下でそろえる）
             with _co_act:
