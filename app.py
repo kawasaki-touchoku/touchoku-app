@@ -922,6 +922,15 @@ body{margin:0;font-family:system-ui,-apple-system,"Hiragino Sans","Yu Gothic UI"
 #commentBox label small{font-weight:500;color:var(--sub)}
 #comment{width:100%;min-height:76px;resize:vertical;padding:8px 10px;border:1px solid #c9d2de;border-radius:8px;font:14px/1.5 system-ui,sans-serif;color:var(--ink)}
 #comment:focus{outline:2px solid #4c8dff;outline-offset:0;border-color:transparent}
+/* 管理者画面：紙の用紙から書き写すコメント欄（見落とさないよう、オレンジの枠で目立たせる） */
+#commentBox .cap,#commentBox .cst{display:none}
+#commentBox.admin{margin:10px 2px 12px;background:#fff7e8;border:2px solid #f0a14a;border-radius:12px;padding:10px 12px 12px}
+#commentBox.admin label{font-size:15px;font-weight:800;color:#8a4b00;margin-bottom:2px}
+#commentBox.admin .cap{display:block;font-size:12px;color:#8a6a45;margin:0 0 7px}
+#commentBox.admin #comment{background:#fff;border:1.5px solid #e2b27a;min-height:70px}
+#commentBox.admin .cst{display:block;font-size:12px;color:#6a7686;margin-top:5px;min-height:15px}
+#commentBox.admin.changed{border-color:#e8590c;box-shadow:0 0 0 3px #ffd8a8}
+#commentBox.admin.changed .cst{color:#c2410c;font-weight:800}
 @media(max-width:600px){
  .strip.month{gap:3px}
  .month .cell{padding:5px 2px 3px;border-radius:8px}
@@ -940,7 +949,7 @@ body{margin:0;font-family:system-ui,-apple-system,"Hiragino Sans","Yu Gothic UI"
 }
 </style><body>
 
-<div id="bulk"><button type="button" id="allNg">全日NGにする</button><button type="button" id="allOk">すべてOKに戻す</button></div><div id="strip" class="strip" aria-label="NG日カレンダー"></div><div id="note"></div><div id="commentBox"><label for="comment">管理者へのコメント・要望 <small>（任意）</small></label><textarea id="comment" maxlength="500"></textarea></div><button id="apply" type="button">NG日を反映する</button><script>
+<div id="bulk"><button type="button" id="allNg">全日NGにする</button><button type="button" id="allOk">すべてOKに戻す</button></div><div id="strip" class="strip" aria-label="NG日カレンダー"></div><div id="note"></div><div id="commentBox"><label for="comment"><span id="cicon"></span>管理者へのコメント・要望 <small>（任意）</small></label><div class="cap">紙の用紙のいちばん下の欄を書き写します。URLから届いたコメントもここに出ます。</div><textarea id="comment" maxlength="500"></textarea><div class="cst" id="cstat"></div></div><button id="apply" type="button">NG日を反映する</button><script>
 let version=null,days=[],draft=[],cells=[];let mode='row';let frameHeight=0;
 function send(type,data={}){window.parent.postMessage({isStreamlitMessage:true,type,...data},'*')}
 function resize(){let h=document.body.scrollHeight+10;if(h!==frameHeight){frameHeight=h;send('streamlit:setFrameHeight',{height:h})}}
@@ -962,6 +971,9 @@ window.addEventListener('message',(event)=>{
   // 先生用画面だけ、保存ボタンの上にコメント欄を出す（保存済みのコメントが変わったときだけ書き換える）
   if(a.comment_enabled){document.getElementById('commentBox').style.display='block';
     if(a.comment!==commentBase){commentBase=a.comment||'';document.getElementById('comment').value=commentBase}}
+  // 管理者画面：紙から書き写すコメント欄（NG日と同じボタンで反映する）
+  if(a.comment_admin){document.getElementById('commentBox').classList.add('admin');document.getElementById('cicon').textContent='📝 ';
+    commentStatus=a.comment_status||'';document.getElementById('comment').placeholder='紙に書いてあれば、ここに書き写してください';updateDirty(true)}
   if(a.bulk_buttons)document.getElementById('bulk').style.display='flex';
   if(a.version!==version){
     version=a.version;mode=a.mode||'row';days=a.days;draft=days.map(d=>d.value);sentDirty=false;cells=[];
@@ -1010,7 +1022,7 @@ window.addEventListener('message',(event)=>{
 });
 // 反映していない変更（日数）を数えて、ボタンと案内の見た目を切り替える。
 // 管理者画面（report_dirty）では、変更の有無をアプリにも知らせる（先生を切り替えるときの注意に使う）
-let sentDirty=false,reportDirty=false,baseLabel='',pendingWord='反映',commentBase=null;
+let sentDirty=false,sentCm=false,reportDirty=false,baseLabel='',pendingWord='反映',commentBase=null,commentStatus='';
 document.getElementById('comment').addEventListener('input',()=>{updateDirty();resize()});
 function updateDirty(initial){
   const n=draft.filter((v,i)=>v!==days[i].value).length;
@@ -1021,11 +1033,14 @@ function updateDirty(initial){
   btn.classList.toggle('clean',n===0&&!cm&&reportDirty);
   btn.textContent=n>0?baseLabel+'（未'+pendingWord+' '+n+'日）':(cm?baseLabel+'（コメント未'+pendingWord+'）':(reportDirty?'✓ 反映済み（変更はありません）':baseLabel));
   note.classList.toggle('dirty',n>0);
+  const box=document.getElementById('commentBox');
+  if(box.classList.contains('admin')){box.classList.toggle('changed',cm);
+    document.getElementById('cstat').textContent=cm?'⚠ コメントがまだ反映されていません。下のボタンを押してください。':commentStatus}
   if(n>0)note.textContent='⚠ まだ'+pendingWord+'していない変更が '+n+'日分あります。選び終わったら下のボタンを押してください。';
   else if(!initial&&note.classList)note.textContent='';
-  if(reportDirty&&!initial&&(n>0)!==sentDirty){
-    sentDirty=n>0;
-    send('streamlit:setComponentValue',{value:{kind:'dirty',dirty:sentDirty,version,token:Date.now().toString()+'-'+Math.random()},dataType:'json'});
+  if(reportDirty&&!initial&&((n>0)!==sentDirty||cm!==sentCm)){
+    sentDirty=n>0;sentCm=cm;
+    send('streamlit:setComponentValue',{value:{kind:'dirty',dirty:sentDirty,comment_dirty:cm,version,token:Date.now().toString()+'-'+Math.random()},dataType:'json'});
   }
 }
 // まとめて変更（「別途決定」の日は変えない）。保存ボタンを押すまでは保存されない
@@ -1033,7 +1048,8 @@ function setAll(ng){days.forEach((d,i)=>{if(d.locked||!cells[i])return;
   const v=ng?(d.options.includes('全NG')?'全NG':'宿NG'):'OK';draft[i]=v;paint(cells[i],v)});updateDirty()}
 document.getElementById('allNg').onclick=()=>setAll(true);document.getElementById('allOk').onclick=()=>setAll(false);
 document.getElementById('apply').onclick=()=>{
-  if(reportDirty&&!draft.some((v,i)=>v!==days[i].value))return;   // 変更がなければ何もしない
+  const cmChanged=commentBase!==null&&document.getElementById('comment').value!==commentBase;
+  if(reportDirty&&!draft.some((v,i)=>v!==days[i].value)&&!cmChanged)return;   // NG日もコメントも変更がなければ何もしない
   send('streamlit:setComponentValue',{value:{kind:'apply',version,values:draft,comment:document.getElementById('comment').value,token:Date.now().toString()+'-'+Math.random()},dataType:'json'});
   document.getElementById('note').textContent='処理しています…';};
 new ResizeObserver(resize).observe(document.body);send('streamlit:componentReady',{apiVersion:1});resize();
@@ -3844,7 +3860,7 @@ def pm_duty_setting_ui(doc_name, value, locked, year, month):
         except (AttributeError, TypeError):   # 古いStreamlitで pills が使えない場合
             st.multiselect("翌日PM duty", WEEKDAYS_JA, **kwargs)
         if locked:
-            st.caption("カレンダーにまだ反映していないNGがあるので、押せません。先に「NG日を反映する」を押してください。")
+            st.caption("カレンダーにまだ反映していないNGがあるので、押せません。先に「NG日・コメントを反映する」を押してください。")
         else:
             st.caption("押すとすぐ、③ 医師条件の表の「翌日PM duty」にも反映され、下のカレンダーの⚠も変わります（複数選べます。もう一度押すと外れます）。")
 
@@ -5121,37 +5137,32 @@ def manual_comment_names(year, month):
             if k.startswith(prefix) and k.endswith(suffix) and v]
 
 
-def _save_admin_comment(doc, year, month, widget_key):
-    """「💾 コメントを保存」：書いた文をその先生のコメントにする（空なら消す）。URLからのコメントと同じところに出る。"""
-    text = str(st.session_state.get(widget_key, "")).strip()
+def apply_admin_comment(doc, year, month, text, current):
+    """②のカレンダーの「NG日・コメントを反映する」：コメントを書き換えていれば、その先生のコメントにする（空なら消す）。戻り値：変えたかどうか"""
+    if text is None:
+        return False
+    text = str(text).strip()
+    if text == str(current or "").strip():
+        return False
     if text:
         st.session_state[f"ng_import_comment_{doc}_{year}_{month}"] = (text, remote_now())
-        st.session_state[f"ng_manual_comment_{doc}_{year}_{month}"] = True
-        st.toast(f"💾 {doc} 先生のコメントを保存しました。")
+        st.session_state[f"ng_manual_comment_{doc}_{year}_{month}"] = True   # 紙から書き写した（URLの取り込みでは消さない）
+        st.toast(f"💬 {doc} 先生のコメントを反映しました。")
     else:
         st.session_state.pop(f"ng_import_comment_{doc}_{year}_{month}", None)
         st.session_state.pop(f"ng_manual_comment_{doc}_{year}_{month}", None)
         st.toast(f"{doc} 先生のコメントを消しました。")
+    return True
 
 
-def admin_comment_box(doc, year, month, comment, comment_at):
-    """
-    ②の先生ごとの欄（カレンダーの下）：紙の用紙と同じ「管理者へのコメント・要望（任意）」の欄。
-    紙で受け取ったコメントを書き写す。URLから取り込んだコメントがあれば、その文が入った状態で出る。
-    """
-    # 保存されているコメントが変わったら（保存・URLの取り込み）、書く欄もその文で作り直す
-    ver = hashlib.sha256(f"{comment}|{comment_at}".encode()).hexdigest()[:10]
-    widget_key = f"admin_comment_{doc}_{year}_{month}_{ver}"
-    with st.container(border=True):
-        st.markdown("<div style='font-weight:800;color:#24405f'>管理者へのコメント・要望（任意）</div>", unsafe_allow_html=True)
-        st.caption("紙の用紙のいちばん下の欄を書き写します。URLから届いたコメントも、ここに出ます。")
-        st.text_area("管理者へのコメント・要望", value=comment, key=widget_key, height=90, label_visibility="collapsed",
-                     placeholder="（コメントはありません）")
-        c1, c2 = st.columns([1.3, 3], vertical_alignment="center")
-        c1.button("💾 コメントを保存", key=f"admin_comment_save_{doc}_{year}_{month}", use_container_width=True,
-                  on_click=_save_admin_comment, args=(doc, year, month, widget_key))
-        if comment_at:
-            c2.caption(f"{str(comment_at)[:16]} に保存")
+def comment_status_text(doc, year, month, comment, comment_at):
+    """②のコメント欄の下に出す1行（いつ・どこから入ったコメントか）。"""
+    if not str(comment or "").strip():
+        return ""
+    when = str(comment_at or "")[5:16]
+    if st.session_state.get(f"ng_manual_comment_{doc}_{year}_{month}"):
+        return f"💬 {when} に反映済み（紙から書き写し）"
+    return f"💬 {when} にURLから届いたコメント"
 
 
 def remote_comments_safe(year, month):
@@ -8508,7 +8519,7 @@ def manual_page():
             + _ug_step(2, "NG日を入れる", "",
                        ["「NG日を入力する医師」で先生を選びます（「◀」「▶」で前後の先生に移れます）。",
                         "<b>翌日PM duty</b>の曜日も、ここのボタンで選べます（例：木曜PMにdutyがあれば「水」）。③の表にもすぐ反映され、カレンダーに⚠が付きます。",
-                        "入れない日の「日直」「宿直」を押してNGにし、最後に<b>「NG日を反映する」</b>を押します。",
+                        "入れない日の「日直」「宿直」を押してNGにし、最後に<b>「NG日・コメントを反映する」</b>を押します。",
                         "専用URLで集める場合は、ここで受付・取り込みを行います（左の目次の「NG日の集め方」）。"])
             + _ug_step(3, "医師条件を調整する", "",
                        ["当直案の枠ができるだけ埋まるように、この表で回数・上限・勤務間隔・希望日などを直します（①の表は見るだけ。直すのは③の表）。",
@@ -8554,12 +8565,12 @@ def manual_page():
             + _ug_step(None, "NGを押す", "先生ごとのカレンダー",
                        ["入れない日の「日直」「宿直」のボタンを押してNGにします。もう一度押すと戻ります。",
                         "「全日NGにする」「すべてOKに戻す」で、まとめて指定・解除もできます。"])
-            + _ug_step(None, "反映する", "カレンダーの下",
-                       ["<b>「NG日を反映する」</b>を押します。反映していない変更があると、ボタンがオレンジに光ります。",
-                        "反映せずに別の先生に切り替えようとすると、注意が出ます。"])
-            + _ug_step(None, "コメントを書き写す", "カレンダーの下の「管理者へのコメント・要望」",
-                       ["紙の用紙のいちばん下の欄に書かれたコメントを書き写し、<b>「💾 コメントを保存」</b>を押します。",
+            + _ug_step(None, "コメントを書き写す", "カレンダーの下のオレンジの枠「📝 管理者へのコメント・要望」",
+                       ["紙の用紙のいちばん下の欄に書かれたコメントを書き写します（書いていなければ空のまま）。",
                         "③の表の「💬 先生からのコメント」の列や、「💬 先生方のコメント・備考の一覧」に出ます。"], optional=True)
+            + _ug_step(None, "反映する", "コメント欄のすぐ下",
+                       ["<b>「〇〇先生のNG日・コメントを反映する」</b>を押します。NG日とコメントが一緒に入ります。",
+                        "反映していない変更（NG日・コメント）があると、ボタンがオレンジに光ります。反映せずに別の先生に切り替えようとすると、注意が出ます。"])
             + "<h4>方法2：先生方に専用URLから入れてもらう</h4>"
             "<div class='lead'>② の中の「📨 先生方からのNG日入力（専用URL）」を開き、管理用パスワードを入れて使います。</div>"
             + _ug_step(None, "受付を開始する", "📨 先生方からのNG日入力（専用URL）",
@@ -8628,7 +8639,7 @@ def manual_page():
             "<dt>「未決定」の枠が出る</dt><dd>作成ボタンの下の「計算状況・条件の注意事項と対処方法」と、④の赤い棒を確認します。NG日・回数の上限・勤務間隔が厳しすぎるかもしれません。月上限を増やす、勤務間隔を短くするなどして作り直してください。少しだけなら、Excelで手で埋めても構いません。</dd>"
             "<dt>アプリを開くと、入れた内容が消えている</dt><dd>しばらく使わないと画面がリセットされます。「📂 前回の作業の続きから始める」で読み込んでください。先生方の提出内容と専用URLは残っています。</dd>"
             "<dt>英語の画面（Zzzz…）が出る</dt><dd>アプリが休止しています。青いボタン「Yes, get this app back up!」を押して1分ほど待つと開きます。</dd>"
-            "<dt>先生のNG日が当直案に入っていない</dt><dd>カレンダーで入れた場合は「NG日を反映する」、専用URLの場合は「⬇️ 選んだ先生のNG日を取り込む」を押したか確認してください。</dd>"
+            "<dt>先生のNG日が当直案に入っていない</dt><dd>カレンダーで入れた場合は「NG日・コメントを反映する」、専用URLの場合は「⬇️ 選んだ先生のNG日を取り込む」を押したか確認してください。</dd>"
             "<dt>先生側の休日・別途決定の表示が違う</dt><dd>管理用パスワードを入れて、「締め切り日・休日設定を更新」を押してください。</dd>"
             "<dt>先生から「URLが無効」と言われた</dt><dd>URLを作り直していないか確認してください。案内書類をなくした場合は「URLを作り直す」で新しい案内書類を印刷します。</dd>"
             "<dt>医師条件の表の右の方の列が見えない</dt><dd>表は横にスクロールできます。表の上の「🗺 この表の列」で、右にどの列があるかを確認できます。</dd>"
@@ -9380,7 +9391,7 @@ with staff_box_cap:
                  + "を増やすか、担当できる先生を追加してください（「月上限」が小さいと、上限を増やしても回数は増えません）。")
 with staff_box_ng:
     step_header(2, "NG日を入れる", "先生を選んで、カレンダーでNG日を指定します。専用URLで集めたNG日の取り込みもここで行います", anchor="sec-ng")
-    st.info("先生を選んでカレンダーの「日直」「宿直」のボタンを押してNGにし、最後に「NG日を反映する」を押してください。"
+    st.info("先生を選んでカレンダーの「日直」「宿直」のボタンを押してNGにし、最後に「NG日・コメントを反映する」を押してください。"
             "先生方に専用URLから入力してもらう場合は、下の「📨 先生方からのNG日入力（専用URL）」を使います。")
     with st.expander("NGの種類・一括操作について", expanded=False):
         st.markdown("""
@@ -9401,7 +9412,7 @@ with staff_box_ng:
 「休日にする」のチェックを外した日は、平日として表示されます（全NG→宿NG として扱い、日NGは平日には関係しません）。
 チェックを戻すと、元のNG指定がそのまま復活します。
 
-**「NG日を反映する」は、今開いている画面の計算条件に入れる操作です。**
+**「NG日・コメントを反映する」は、今開いている画面の計算条件に入れる操作です。**
 次回も続きから使う場合は、画面左上の「💾 作業を途中保存する」を押してください。
     """)
 
@@ -9409,7 +9420,7 @@ with staff_box_ng:
     ng_horizontal = ng_layout == "1日〜月末を横一列"
     st.caption("表示を切り替える前に、押したNG日を「反映する」で反映してください。反映済みの内容は、どちらの表示でも共通です。")
     if ng_horizontal:
-        st.caption("左右へスクロールして日付を選べます。押した欄の色はすぐに変わります。最後に「NG日を反映する」を押してください。")
+        st.caption("左右へスクロールして日付を選べます。押した欄の色はすぐに変わります。最後に「NG日・コメントを反映する」を押してください。")
 
     day_is_holiday = {d: is_holiday_date(datetime.date(year, month, d), year, month, custom_holidays) for d in range(1, num_days + 1)}
 
@@ -9458,12 +9469,13 @@ with staff_box_ng:
             return rev is not None and st.session_state.get(f"ng_dirty::{name}") == rev
 
         def ng_leave_allowed(current):
-            if current and ng_is_dirty(current) and st.session_state.get("ng_leave_ack") != current:
+            if current and (ng_is_dirty(current) or st.session_state.get(f"ng_cdirty::{current}")) and st.session_state.get("ng_leave_ack") != current:
                 st.session_state["ng_leave_ack"] = current
                 st.session_state["ng_leave_warning"] = current
                 return False
             if current:
                 st.session_state.pop(f"ng_dirty::{current}", None)   # 反映せずに移る＝変更は取り消し
+                st.session_state.pop(f"ng_cdirty::{current}", None)
             st.session_state.pop("ng_leave_ack", None)
             st.session_state.pop("ng_leave_warning", None)
             return True
@@ -9502,9 +9514,9 @@ with staff_box_ng:
         next_col.markdown("<div style='height:1.75rem'></div>", unsafe_allow_html=True)
         prev_col.button("◀ 前の医師", key="ng_prev_doctor", on_click=move_ng_doctor, args=(-1, list(doctor_names)), use_container_width=True)
         next_col.button("次の医師 ▶", key="ng_next_doctor", on_click=move_ng_doctor, args=(1, list(doctor_names)), use_container_width=True)
-        if st.session_state.get("ng_leave_warning") == selected_doc and ng_is_dirty(selected_doc):
-            st.warning(f"**{selected_doc}先生のカレンダーに、まだ反映していない変更があります。** "
-                       "カレンダーの下の「反映する」ボタンを押してください。"
+        if st.session_state.get("ng_leave_warning") == selected_doc and (ng_is_dirty(selected_doc) or st.session_state.get(f"ng_cdirty::{selected_doc}")):
+            st.warning(f"**{selected_doc}先生のカレンダー（NG日・コメント）に、まだ反映していない変更があります。** "
+                       "カレンダーの下の「NG日・コメントを反映する」ボタンを押してください。"
                        "反映せずにほかの先生へ移る場合は、もう一度切り替えてください（変更は取り消されます）。")
 
         for t_idx, doc_name in enumerate(doctor_names):
@@ -9571,6 +9583,9 @@ with staff_box_ng:
                         days=component_days, mode="row" if ng_horizontal else "month",
                         offset=datetime.date(year, month, 1).weekday(), doctor=doc_name,
                         version=revision, key=component_key, default=None, report_dirty=True,
+                        # 紙の用紙と同じく、カレンダーの下に「管理者へのコメント・要望」。NG日と同じボタンで一緒に反映する
+                        comment_enabled=True, comment_admin=True, comment=comment, comment_status=comment_status_text(doc_name, year, month, comment, comment_at),
+                        button_label=f"{doc_name}先生のNG日・コメントを反映する",
                     )
                     st.session_state[f"ng_rev::{doc_name}"] = revision
                     seen_key = component_key + "_last_token"
@@ -9582,6 +9597,11 @@ with staff_box_ng:
                                 st.session_state[f"ng_dirty::{doc_name}"] = revision
                             else:
                                 st.session_state.pop(f"ng_dirty::{doc_name}", None)
+                            if response.get("comment_dirty"):
+                                st.session_state[f"ng_cdirty::{doc_name}"] = True   # コメントを書いたが、まだ反映していない
+                            else:
+                                st.session_state.pop(f"ng_cdirty::{doc_name}", None)
+                            if not ng_is_dirty(doc_name) and not st.session_state.get(f"ng_cdirty::{doc_name}"):
                                 st.session_state.pop("ng_leave_warning", None)
                                 st.session_state.pop("ng_leave_ack", None)
                             response = None
@@ -9589,6 +9609,9 @@ with staff_box_ng:
                             and st.session_state.get(seen_key + "_applied") != response.get("token"):
                         st.session_state[seen_key + "_applied"] = response.get("token")
                         st.session_state.pop(f"ng_dirty::{doc_name}", None)
+                        st.session_state.pop(f"ng_cdirty::{doc_name}", None)
+                        # コメント（NG日と同じボタンで反映）：書き換えていれば保存する
+                        _cm_changed = response.get("version") == revision and apply_admin_comment(doc_name, year, month, response.get("comment"), comment)
                         st.session_state.pop("ng_leave_warning", None)
                         st.session_state.pop("ng_leave_ack", None)
                         values = response.get("values")
@@ -9601,7 +9624,7 @@ with staff_box_ng:
                                     if value != item["value"]:
                                         st.session_state[f"ng_{doc_name}_{year}_{month}_{d}"] = value
                                         changed = True
-                                if changed:
+                                if changed or _cm_changed:
                                     st.rerun()
 
                     _, col_btn1, col_btn2 = st.columns([6, 1.5, 1.5])
@@ -9609,8 +9632,6 @@ with staff_box_ng:
                         st.button("全日NGにする", key=f"btn_all_{doc_name}_{year}_{month}", on_click=set_all_ng, args=(doc_name, year, month, num_days, "全NG", custom_holidays), use_container_width=True)
                     with col_btn2:
                         st.button("すべてOKに戻す", key=f"btn_clear_{doc_name}_{year}_{month}", on_click=set_all_ng, args=(doc_name, year, month, num_days, "OK", custom_holidays), use_container_width=True)
-                    # 紙の用紙と同じく、カレンダーの下に「管理者へのコメント・要望」（紙から書き写す・URLからのコメントもここに出る）
-                    admin_comment_box(doc_name, year, month, comment, comment_at)
 
             # 保存値（指定したとおりの内容）を医師条件へ書き込む。
             # 平日の全NGは計算上は宿NGと同じ、平日の日NGは計算に影響しない。
@@ -9630,7 +9651,7 @@ with staff_box_dl:
     st.divider()
     st.markdown("### 📂 医師条件をExcelでダウンロード（手元にファイルで残す場合）")
     st.write("先生の名前・回数・勤務間隔・希望日・NG日・備考をExcelファイルとしてパソコンなどにダウンロードします。このファイルは「医師条件」のアップロード欄から読み込めます。")
-    st.caption("ダウンロードの前に、各先生の「NG日を反映する」を押してください。作る年月・休日と別途決定の日・増員設定・確定当直・作成した当直案・色分けとそのメモは、このファイルには含まれません。"
+    st.caption("ダウンロードの前に、各先生の「NG日・コメントを反映する」を押してください。作る年月・休日と別途決定の日・増員設定・確定当直・作成した当直案・色分けとそのメモは、このファイルには含まれません。"
                "続きから作業するだけなら、ファイルではなく「💾 途中保存」を使うほうが簡単です。")
 
     # ダウンロードするExcelも、画面と同じく「先生の名前 → 備考 → その他」の順にそろえる（読み込みは列名で行うので、古い並びのファイルもそのまま使える）
@@ -9763,9 +9784,10 @@ if work_save_request:
         st.session_state.pop("work_restore_note", None)
         st.session_state["work_note_fresh"] = True   # スマートフォンでは、保存の直後に画面上部へ数秒だけ表示する
         # カレンダーで押したまま反映していない変更は、途中保存に入らないので知らせる
-        st.session_state["work_save_dirty"] = [
+        st.session_state["work_save_dirty"] = sorted({
             k.split("::", 1)[1] for k in list(st.session_state.keys())
-            if k.startswith("ng_dirty::") and st.session_state[k] == st.session_state.get("ng_rev::" + k.split("::", 1)[1])]
+            if (k.startswith("ng_dirty::") and st.session_state[k] == st.session_state.get("ng_rev::" + k.split("::", 1)[1]))
+            or (k.startswith("ng_cdirty::") and st.session_state[k])})
         _saved_ok = True
     except Exception as e:
         _saved_ok = False

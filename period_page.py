@@ -1281,7 +1281,7 @@ with staff_box_cap:
                  + "を増やすか、担当できる先生を追加してください（「月上限」が小さいと、上限を増やしても回数は増えません）。")
 with staff_box_ng:
     step_header(2, "NG日を入れる", "先生を選んで、カレンダーでNG日を指定します。専用URLで集めたNG日の取り込みもここで行います", anchor="sec-ng")
-    st.info("先生を選んでカレンダーの「日直」「宿直」のボタンを押してNGにし、最後に「NG日を反映する」を押してください。"
+    st.info("先生を選んでカレンダーの「日直」「宿直」のボタンを押してNGにし、最後に「NG日・コメントを反映する」を押してください。"
             "先生方に専用URLから入力してもらう場合は、下の「📨 先生方からのNG日入力（専用URL）」を使います。")
     with st.expander("NGの種類・一括操作について", expanded=False):
         st.markdown("""
@@ -1302,7 +1302,7 @@ with staff_box_ng:
 「休日にする」のチェックを外した日は、平日として表示されます（全NG→宿NG として扱い、日NGは平日には関係しません）。
 チェックを戻すと、元のNG指定がそのまま復活します。
 
-**「NG日を反映する」は、今開いている画面の計算条件に入れる操作です。**
+**「NG日・コメントを反映する」は、今開いている画面の計算条件に入れる操作です。**
 次回も続きから使う場合は、画面左上の「💾 作業を途中保存する」を押してください。
     """)
 
@@ -1310,7 +1310,7 @@ with staff_box_ng:
     ng_horizontal = ng_layout == "期間を横一列"
     st.caption("表示を切り替える前に、押したNG日を「反映する」で反映してください。反映済みの内容は、どちらの表示でも共通です。")
     if ng_horizontal:
-        st.caption("左右へスクロールして日付を選べます。押した欄の色はすぐに変わります。最後に「NG日を反映する」を押してください。")
+        st.caption("左右へスクロールして日付を選べます。押した欄の色はすぐに変わります。最後に「NG日・コメントを反映する」を押してください。")
 
     day_is_holiday = {d: is_holiday_date(datetime.date(year, month, d), year, month, custom_holidays) for d in range(1, num_days + 1)}
 
@@ -1363,12 +1363,13 @@ with staff_box_ng:
             return rev is not None and st.session_state.get(f"ng_dirty::{name}") == rev
 
         def ng_leave_allowed(current):
-            if current and ng_is_dirty(current) and st.session_state.get("ng_leave_ack") != current:
+            if current and (ng_is_dirty(current) or st.session_state.get(f"ng_cdirty::{current}")) and st.session_state.get("ng_leave_ack") != current:
                 st.session_state["ng_leave_ack"] = current
                 st.session_state["ng_leave_warning"] = current
                 return False
             if current:
                 st.session_state.pop(f"ng_dirty::{current}", None)   # 反映せずに移る＝変更は取り消し
+                st.session_state.pop(f"ng_cdirty::{current}", None)
             st.session_state.pop("ng_leave_ack", None)
             st.session_state.pop("ng_leave_warning", None)
             return True
@@ -1407,9 +1408,9 @@ with staff_box_ng:
         next_col.markdown("<div style='height:1.75rem'></div>", unsafe_allow_html=True)
         prev_col.button("◀ 前の医師", key="ng_prev_doctor", on_click=move_ng_doctor, args=(-1, list(doctor_names)), use_container_width=True)
         next_col.button("次の医師 ▶", key="ng_next_doctor", on_click=move_ng_doctor, args=(1, list(doctor_names)), use_container_width=True)
-        if st.session_state.get("ng_leave_warning") == selected_doc and ng_is_dirty(selected_doc):
-            st.warning(f"**{selected_doc}先生のカレンダーに、まだ反映していない変更があります。** "
-                       "カレンダーの下の「反映する」ボタンを押してください。"
+        if st.session_state.get("ng_leave_warning") == selected_doc and (ng_is_dirty(selected_doc) or st.session_state.get(f"ng_cdirty::{selected_doc}")):
+            st.warning(f"**{selected_doc}先生のカレンダー（NG日・コメント）に、まだ反映していない変更があります。** "
+                       "カレンダーの下の「NG日・コメントを反映する」ボタンを押してください。"
                        "反映せずにほかの先生へ移る場合は、もう一度切り替えてください（変更は取り消されます）。")
 
         for t_idx, doc_name in enumerate(doctor_names):
@@ -1477,6 +1478,9 @@ with staff_box_ng:
                         days=component_days, mode="row" if ng_horizontal else "month",
                         offset=datetime.date(year, month, 1).weekday(), doctor=doc_name,
                         version=revision, key=component_key, default=None, report_dirty=True,
+                        # 紙の用紙と同じく、カレンダーの下に「管理者へのコメント・要望」。NG日と同じボタンで一緒に反映する
+                        comment_enabled=True, comment_admin=True, comment=comment, comment_status=comment_status_text(doc_name, year, month, comment, comment_at),
+                        button_label=f"{doc_name}先生のNG日・コメントを反映する",
                     )
                     st.session_state[f"ng_rev::{doc_name}"] = revision
                     seen_key = component_key + "_last_token"
@@ -1488,6 +1492,11 @@ with staff_box_ng:
                                 st.session_state[f"ng_dirty::{doc_name}"] = revision
                             else:
                                 st.session_state.pop(f"ng_dirty::{doc_name}", None)
+                            if response.get("comment_dirty"):
+                                st.session_state[f"ng_cdirty::{doc_name}"] = True   # コメントを書いたが、まだ反映していない
+                            else:
+                                st.session_state.pop(f"ng_cdirty::{doc_name}", None)
+                            if not ng_is_dirty(doc_name) and not st.session_state.get(f"ng_cdirty::{doc_name}"):
                                 st.session_state.pop("ng_leave_warning", None)
                                 st.session_state.pop("ng_leave_ack", None)
                             response = None
@@ -1495,6 +1504,9 @@ with staff_box_ng:
                             and st.session_state.get(seen_key + "_applied") != response.get("token"):
                         st.session_state[seen_key + "_applied"] = response.get("token")
                         st.session_state.pop(f"ng_dirty::{doc_name}", None)
+                        st.session_state.pop(f"ng_cdirty::{doc_name}", None)
+                        # コメント（NG日と同じボタンで反映）：書き換えていれば保存する
+                        _cm_changed = response.get("version") == revision and apply_admin_comment(doc_name, year, month, response.get("comment"), comment)
                         st.session_state.pop("ng_leave_warning", None)
                         st.session_state.pop("ng_leave_ack", None)
                         values = response.get("values")
@@ -1507,7 +1519,7 @@ with staff_box_ng:
                                     if value != item["value"]:
                                         st.session_state[f"ng_{doc_name}_{year}_{month}_{d}"] = value
                                         changed = True
-                                if changed:
+                                if changed or _cm_changed:
                                     st.rerun()
 
                     _, col_btn1, col_btn2 = st.columns([6, 1.5, 1.5])
@@ -1515,8 +1527,6 @@ with staff_box_ng:
                         st.button("全日NGにする", key=f"btn_all_{doc_name}_{year}_{month}", on_click=set_all_ng, args=(doc_name, year, month, num_days, "全NG", custom_holidays), use_container_width=True)
                     with col_btn2:
                         st.button("すべてOKに戻す", key=f"btn_clear_{doc_name}_{year}_{month}", on_click=set_all_ng, args=(doc_name, year, month, num_days, "OK", custom_holidays), use_container_width=True)
-                    # 紙の用紙と同じく、カレンダーの下に「管理者へのコメント・要望」（紙から書き写す・URLからのコメントもここに出る）
-                    admin_comment_box(doc_name, year, month, comment, comment_at)
 
             # 保存値（指定したとおりの内容）を医師条件へ書き込む。
             # 平日の全NGは計算上は宿NGと同じ、平日の日NGは計算に影響しない。
@@ -1536,7 +1546,7 @@ with staff_box_dl:
     st.divider()
     st.markdown("### 📂 医師条件をExcelでダウンロード（手元にファイルで残す場合）")
     st.write("先生の名前・回数・勤務間隔・希望日・NG日・備考をExcelファイルとしてパソコンなどにダウンロードします。このファイルは「医師条件」のアップロード欄から読み込めます。")
-    st.caption("ダウンロードの前に、各先生の「NG日を反映する」を押してください。対象期間・休日と別途決定の日・増員設定・確定当直・作成した当直案・色分けとそのメモは、このファイルには含まれません。"
+    st.caption("ダウンロードの前に、各先生の「NG日・コメントを反映する」を押してください。対象期間・休日と別途決定の日・増員設定・確定当直・作成した当直案・色分けとそのメモは、このファイルには含まれません。"
                "続きから作業するだけなら、ファイルではなく「💾 途中保存」を使うほうが簡単です。")
 
     # ダウンロードするExcelも、画面と同じく「先生の名前 → 備考 → その他」の順にそろえる（読み込みは列名で行うので、古い並びのファイルもそのまま使える）
@@ -1670,9 +1680,10 @@ if work_save_request:
         st.session_state.pop("work_restore_note", None)
         st.session_state["work_note_fresh"] = True   # スマートフォンでは、保存の直後に画面上部へ数秒だけ表示する
         # カレンダーで押したまま反映していない変更は、途中保存に入らないので知らせる
-        st.session_state["work_save_dirty"] = [
+        st.session_state["work_save_dirty"] = sorted({
             k.split("::", 1)[1] for k in list(st.session_state.keys())
-            if k.startswith("ng_dirty::") and st.session_state[k] == st.session_state.get("ng_rev::" + k.split("::", 1)[1])]
+            if (k.startswith("ng_dirty::") and st.session_state[k] == st.session_state.get("ng_rev::" + k.split("::", 1)[1]))
+            or (k.startswith("ng_cdirty::") and st.session_state[k])})
         _saved_ok = True
     except Exception as e:
         _saved_ok = False
