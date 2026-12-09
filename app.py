@@ -405,7 +405,12 @@ FIXED_SECTION_CSS = (
     ".st-key-fx_prev_box [data-testid='stFileUploaderDropzone'] button{background:#3b5b92 !important}"
     ".st-key-fx_prev_box [data-testid='stFileUploaderDropzone']::before{content:var(--fx-drop);color:#3b5b92}"
     ".st-key-fx_cur_box [data-testid='stDataFrame'],.st-key-fx_cur_box [data-testid='stDataFrameResizable']{border:1.5px solid #e0a35a;border-radius:8px}"
+    ".fx-miss{display:none;font-size:.75rem;font-weight:800;color:#fff;background:#e8590c;border-radius:999px;padding:1px 10px}"
+    ".fx-warn{background:#ffedd5;border-left:4px solid #e8590c;border-radius:6px;padding:8px 10px;font-size:.86rem;color:#7c2d12;font-weight:700;line-height:1.55;margin:2px 0 4px}"
     "</style>")
+# 「1 前月の当直」が空のあいだだけ足す見た目（オレンジの太い枠・「まだ入っていません」の札）
+FIXED_PREV_EMPTY_CSS = ("<style>.st-key-fx_prev_box{border:2.5px solid #e8890c !important;background:#fff8ec !important;box-shadow:0 0 0 3px #ffe3bf}"
+                        ".st-key-fx_prev_box .fx-miss{display:inline-block}</style>")
 
 
 def _fixed_rows_from_file(f):
@@ -507,8 +512,10 @@ def fixed_section_ui(restored_state, start, end, year, month, words, example, te
     col1, col2 = st.columns(2)
     with col1, st.container(key="fx_prev_box"):
         st.markdown(f"<style>.st-key-fx_prev_box{{--fx-drop:'📄⬇　{words['prev_word']}の掲示用Excelをドラッグ＆ドロップ'}}</style>"
-                    f"<div class='fx-h'><span class='fx-n g'>1</span>{words['prev_title']}<span class='fx-use g'>実際に行われた当直</span></div>",
+                    f"<div class='fx-h'><span class='fx-n g'>1</span>{words['prev_title']}<span class='fx-use g'>実際に行われた当直</span>"
+                    "<span class='fx-miss'>⚠ まだ入っていません</span></div>",
                     unsafe_allow_html=True)
+        prev_warn = st.container()   # 空のときの注意（あとで入れる）
         st.caption(words["prev_desc"])
         up_prev = st.file_uploader(f"{words['prev_word']}の掲示用Excel", type=["xlsx", "csv"], key=f"fixed_prev_file_{gen_up}",
                                    label_visibility="collapsed")
@@ -581,7 +588,105 @@ def fixed_section_ui(restored_state, start, end, year, month, words, example, te
         cur[c] = cur[c].map(lambda v: "" if v is None or (not isinstance(v, str) and pd.isna(v)) else str(v).strip())
     cur = cur.astype(str)
     st.session_state["fixed_current"] = cur
+    # 「1 前月の当直」が空かどうか（空なら目立たせる。当直案を作るときの確認・結果の知らせにも使う）
+    prev_rows_now = cur.iloc[:len(out_prev)]
+    prev_has = any(prev_rows_now[s_].str.strip().ne("").any() for s_ in FIXED_SLOT_COLUMNS if s_ in prev_rows_now.columns)
+    st.session_state["fixed_prev_empty"] = not prev_has
+    st.session_state["fixed_prev_word"] = words["prev_word"]
+    if not prev_has:
+        with prev_warn:
+            none_key = prev_none_key(year, month)
+            if not st.session_state.get(none_key):
+                st.markdown(FIXED_PREV_EMPTY_CSS + f"<div class='fx-warn'>{words['prev_word']}末の当直がないと、{words['cur_word']}の初めの勤務間隔"
+                            f"（{words['prev_word']}末の当直からの間隔）を確かめられません。{words['prev_word']}の掲示用Excelを入れてください。</div>",
+                            unsafe_allow_html=True)
+            st.checkbox(f"{words['prev_word']}の当直はない（このアプリで初めて作る月など）… チェックすると、この注意は消えます",
+                        value=bool(st.session_state.get(none_key)), key=f"{none_key}_cb", on_change=_prev_none_changed, args=(year, month))
+    if st.session_state.pop("scroll_to_fixed", False):
+        # 確認の「前月の当直を入れる」を押したとき：確定当直の欄まで画面を動かす
+        import streamlit.components.v1 as components
+        components.html("<script>setTimeout(()=>{const el=window.parent.document.getElementById('sec-fixed');"
+                        "if(el)el.scrollIntoView({behavior:'smooth',block:'start'})},400)</script>", height=0)
     return cur.copy()
+
+
+def prev_none_key(year, month):
+    """「前月の当直はない」と選んだかどうかを覚えておく場所（作る月ごと）。"""
+    return f"fixed_prev_none::{year}_{month}"
+
+
+def _prev_none_changed(year, month):
+    st.session_state[prev_none_key(year, month)] = bool(st.session_state.get(f"{prev_none_key(year, month)}_cb"))
+
+
+def fixed_prev_missing(year, month):
+    """前月の当直が入っていない（しかも「前月の当直はない」とも選んでいない）かどうか。"""
+    return bool(st.session_state.get("fixed_prev_empty")) and not st.session_state.get(prev_none_key(year, month))
+
+
+def prev_month_guard(create_clicked, year, month):
+    """
+    「🚀 当直案を作成」を押したとき：前月の当直が入っていなければ、すぐには作らずに確認を出す。
+    確認で「このまま作る」を押したときは、もう一度画面を作り直して、そのまま作る。戻り値：作るかどうか
+    """
+    if st.session_state.pop("prev_guard_ok", False):
+        return True
+    if not create_clicked or not fixed_prev_missing(year, month):
+        return create_clicked
+    word = st.session_state.get("fixed_prev_word", "前月")
+    cur_word = "今月" if word == "前月" else "期間"
+
+    def _go_fixed():
+        st.session_state["scroll_to_fixed"] = True
+
+    def _force(year, month):
+        if st.session_state.get("prev_guard_none"):
+            st.session_state[prev_none_key(year, month)] = True
+            st.session_state.pop(f"{prev_none_key(year, month)}_cb", None)
+        st.session_state["create_force"] = True
+        st.session_state["prev_guard_ok"] = True
+
+    def body():
+        st.markdown(f"確定当直の「1 {word}の当直」が空です。このまま作ると、**{word}末の当直からの勤務間隔**（宿⇔宿・宿⇔日の間隔下限）を確かめられず、"
+                    f"{cur_word}の初めに、{word}末の当直から近すぎる当直が入ることがあります。")
+        c1, c2 = st.columns([1.5, 1])
+        if c1.button(f"📄 {word}の当直を入れる（欄へ移動）", type="primary", use_container_width=True, on_click=_go_fixed):
+            st.rerun()
+        if c2.button("このまま作る", use_container_width=True, on_click=_force, args=(year, month)):
+            st.rerun()
+        st.checkbox(f"{cur_word}は{word}の当直なしで作る（この月は、次から聞きません）", key="prev_guard_none")
+
+    if hasattr(st, "dialog"):
+        st.dialog(f"⚠ {word}の当直が入っていません")(body)()
+    else:   # 古いStreamlit：確認を画面の中に出す
+        with st.container(border=True):
+            st.markdown(f"### ⚠ {word}の当直が入っていません")
+            body()
+    create_bar_show(f"<div class='cb-res wait'>⚠ {word}の当直が入っていません。確認してください。</div>")
+    return False
+
+
+def mark_prev_missing_days(days, staff_df, year, month):
+    """
+    前月の当直がないまま作った当直案：月の初めの、前月末からの間隔を確かめていない日（先生方の間隔下限のいちばん長い日数ぶん）に印をつける。
+    戻り値：計算結果のまとめに出す文。
+    """
+    n = 1
+    for col in ("宿⇔宿 間隔下限", DAY_GAP_COLUMN):
+        if staff_df is not None and col in staff_df.columns:
+            vals = pd.to_numeric(staff_df[col], errors="coerce").dropna()
+            if len(vals):
+                n = max(n, int(vals.max()))
+    n = min(n, len(days))
+    for i, info in enumerate(days):
+        info['prev_missing'] = i < n
+    word = st.session_state.get("fixed_prev_word", "前月")
+    first = datetime.date(int(year), int(month), 1)
+    last = first + datetime.timedelta(days=n - 1)
+    span = f"{first.month}/{first.day}" + (f"〜{last.month}/{last.day}" if n > 1 else "")
+    return (f"⚠ **{word}の当直が入っていないため、初めの {span} の勤務間隔は、{word}末の当直から確かめていません。** "
+            f"{word}末に当直した先生が、続けて入っていないか確認してください（確定当直の「1 {word}の当直」に入れて作り直すと、確かめられます）。")
+
 
 
 def parse_shift_date(date_value, target_year, target_month):
@@ -1673,6 +1778,10 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
 .dm .gp{font-size:10.5px;color:#6a7686;font-weight:600;text-align:left;padding:0 6px;white-space:nowrap;max-width:112px;overflow:hidden;text-overflow:ellipsis}
 .dm tr.gsep td{border-top:2px solid #9aa4b2}
 .dm .gp b{display:block;font-size:9.5px;color:#2f4a6d;line-height:1.1}
+.dm th.pvn{background:repeating-linear-gradient(135deg,#f1f3f6 0 6px,#e3e7ee 6px 8px);color:#6a7686;font-size:11px;font-weight:800;border:1px solid #c9d1dc;height:20px}
+.dm tr.pvband th.pvx{background:transparent;border:0}
+.dm thead th.pvd{background:repeating-linear-gradient(135deg,#f1f3f6 0 5px,#dde2e9 5px 7px) !important}
+.dm th .pvs{display:block;font-size:8.5px;color:#9a5a00;background:#fdebd3;border-radius:4px;margin-top:2px;padding:0 2px;font-weight:700}
 .dm th.gph{background:#efe3f7;color:#5b2d82;border-left:2px solid #7b8698;line-height:1.2;font-size:11px}
 .dm td.gpc{background:#fbf8fd;border-left:2px solid #7b8698;padding:0 4px;white-space:nowrap;line-height:1.1}
 .dm td.gpc small{display:block;font-size:9px;color:#b42318;font-weight:700}
@@ -1709,13 +1818,21 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
     show_gap = any(row.get('gap_done') for row in rows)   # 右端に「最小間隔」の列を出す（間隔を計算した一覧だけ）
     gap_limit = (MATRIX_COUNT_ALERTS if alerts is None else alerts).get('min_gap') or 0
     n_sum = len(MATRIX_COUNT_COLUMNS) + (1 if show_gd else 0) + (1 if show_gap else 0)
-    head = [f'<tr><th class="nm">名前</th>{gcol_th}<th class="pmcol">翌日<br>PM duty</th><th class="memo">メモ</th>']
+    pv_n = sum(1 for info in days if info.get('prev_missing'))   # 前月の当直がないまま作った：月の初めの日数
+    pv_word = st.session_state.get("fixed_prev_word", "前月")
+    head = []
+    if pv_n:
+        head.append(f'<tr class="pvband"><th class="pvx" colspan="{4 if has_group else 3}"></th>'
+                    f'<th class="pvn" colspan="{pv_n}" title="{pv_word}の当直が入っていないため、{pv_word}末の当直からの勤務間隔を確かめていない日">◀ {pv_word}分なし</th>'
+                    f'<th class="pvx" colspan="{len(days) - pv_n + n_sum}"></th></tr>')
+    head.append(f'<tr><th class="nm">名前</th>{gcol_th}<th class="pmcol">翌日<br>PM duty</th><th class="memo">メモ</th>')
     for info in days:
         miss_class = ' class="miss"' if info['shortage'] else ''
-        miss_class = f' class="c{info["day"]}{" miss" if info["shortage"] else ""}"'
+        miss_class = f' class="c{info["day"]}{" miss" if info["shortage"] else ""}{" pvd" if info.get("prev_missing") else ""}"'
         head.append(f'<th{miss_class} style="color:{head_color(info)}">{info.get("label", info["day"])}<br>{info["weekday"]}</th>')
     head.append(''.join(f'<th class="sum" style="{count_cell_css(key, True)}">{label}</th>' for key, label in MATRIX_COUNT_COLUMNS)
-                + ('<th class="sum gph" title="当直と当直のいちばん短い間隔（前月末の当直からも数える）">最小<br>間隔</th>' if show_gap else '')
+                + (f'<th class="sum gph" title="当直と当直のいちばん短い間隔（前月末の当直からも数える）">最小<br>間隔'
+                   f'{f"<small class=pvs>{pv_word}分なし</small>" if pv_n else ""}</th>' if show_gap else '')
                 + ('<th class="sum gdh" title="同じグループ（3人以上）の合計の回数の中央値との差">👥グループ<br>内の差</th>' if show_gd else '') + '</tr>')
 
     body = []
@@ -3087,7 +3204,7 @@ def show_input_errors(messages):
     st.dataframe(pd.DataFrame({"修正が必要な項目": messages}), hide_index=True, use_container_width=True)
 
 
-def show_schedule_notice(result, messages, alerts=None, group_notes=None, gap_notes=None):
+def show_schedule_notice(result, messages, alerts=None, group_notes=None, gap_notes=None, prev_note=None):
     messages = list(dict.fromkeys(str(m).strip() for m in messages if str(m).strip()))
     shortage_rows = []
     if result is not None:
@@ -3114,6 +3231,8 @@ def show_schedule_notice(result, messages, alerts=None, group_notes=None, gap_no
     alerts = alerts or []
     group_notes = group_notes or []
     gap_notes = gap_notes or []
+    if prev_note:
+        st.warning(prev_note)   # 前月の当直がないまま作った（月の初めの間隔を確かめていない）
     if details or result is None or shortage_rows or alerts or group_notes or gap_notes:
         with st.container(border=True):
             st.markdown("**計算状況・条件の注意事項と対処方法**")
@@ -8747,6 +8866,8 @@ def manual_page():
             + _ug_band("🗓️ 医師別の当直一覧")
             + "<div class='part'><div class='pt'>⚠ アラートの基準</div><ul><li>表のすぐ上で、右端の回数がこの数以上になった枠を赤く囲む基準を決めます"
               "（初期設定は宿直4回以上・休日3回以上。0にした項目はアラートなし）。</li>"
+              "<li>確定当直の「1 前月の当直」が空のまま「🚀 当直案を作成」を押すと、確認が出ます（月の初めの勤務間隔を確かめられないため）。"
+              "前月の当直がない月は、「前月の当直はない」にチェックすると、聞かれなくなります。</li>"
               "<li>「⏱ 当直の間隔」（下の段）：同じ先生の当直と当直（前月末の当直とのあいだも含む）が、この日数以下のときに、表の右端の「最小間隔」の列に赤い札を出し、"
               "近すぎる2つの当直のマスを赤く囲みます（初期設定は3日）。</li>"
               "<li>「👥 グループ内の差」（下の段）：同じグループ（3人以上）の合計の回数の中央値と比べて、この数以上多い先生に▲、少ない先生に▼の札を、"
@@ -8998,6 +9119,8 @@ def create_bar_show(result_html=""):
 
 with st.container(key="create_bar"):
     if st.button("🚀 当直案を作成", key="create_bar_button", type="primary"):
+        create_bar_request = True
+    if st.session_state.pop("create_force", False):   # 前月の当直がない確認で「このまま作る」を押した
         create_bar_request = True
     CREATE_BAR_SLOT = st.empty()
     _last = st.session_state.get("create_bar_summary")
@@ -9978,7 +10101,7 @@ if st.session_state.get('result_needs_refresh'):
 if len(staff_df) > 0:
     with create_button_container:
         # 作成ボタンは画面の端の「🚀 当直案を作成」1つだけにする（同じ働きのボタンが2つあると迷うため）
-        create_clicked = create_bar_request
+        create_clicked = prev_month_guard(create_bar_request, year, month)   # 前月の当直が入っていなければ、作る前に確認する
         st.markdown("<div class='create-guide'>🚀 当直案は、画面のいちばん下の帯にある<b>「当直案を作成」</b>ボタンで作ります"
                     "<span>（どこまでスクロールしていても押せます）</span></div>", unsafe_allow_html=True)
         st.caption("※ 押すたびに、同じ条件でも違うパターンの当直案を作ります。気に入った案は、結果の緑のボタン（医師別の当直一覧のExcelと、掲示用のExcel）でダウンロードしてください（作成した当直案は途中保存には含まれません）。")
@@ -9989,6 +10112,7 @@ if len(staff_df) > 0:
 
                 if df_result is not None:
                     st.session_state['generated_signature'] = current_signature
+                    st.session_state['generated_prev_missing'] = fixed_prev_missing(year, month)   # 前月の当直がないまま作ったか
                     st.session_state['generated_year'] = year
                     st.session_state['generated_month'] = month
                     st.session_state['generated_warnings'] = error_reasons
@@ -10074,10 +10198,11 @@ if len(staff_df) > 0:
         alert_limits = {_k: int(st.session_state.get(f"alert_{_k}", _v) or 0) for _k, _v in MATRIX_COUNT_ALERTS.items()}
         _alerts = count_alert_messages(matrix_rows, alert_limits)
         _gnotes = annotate_group_diff(matrix_rows, staff_df, alert_limits.get('group_diff', 0))   # 同じグループの中で多い・少ない先生
+        _pvnote = mark_prev_missing_days(matrix_days, staff_df, year, month) if st.session_state.get('generated_prev_missing') else None
         _gapnotes = annotate_min_gap(matrix_rows, year, month, st.session_state.get('past_worked_dates') or {}, alert_limits.get('min_gap', 0))   # 当直の最小間隔
         # 計算結果のまとめ（不足・注意事項・当直回数のアラート）は、作成ボタンの下の1か所にまとめて出す
         with result_notice_container:
-            show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts, _gnotes, _gapnotes)
+            show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts, _gnotes, _gapnotes, _pvnote)
         st.markdown(duty_matrix_html(matrix_days, matrix_rows, year, month, alert_limits), unsafe_allow_html=True)
         try:
             # 上下の帯の赤いボタン（途中保存・当直案を作成）と見分けやすいよう、Excelらしい緑にする

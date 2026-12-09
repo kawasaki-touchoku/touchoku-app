@@ -740,6 +740,8 @@ def create_bar_show(result_html=""):
 with st.container(key="create_bar"):
     if st.button("🚀 当直案を作成", key="create_bar_button", type="primary"):
         create_bar_request = True
+    if st.session_state.pop("create_force", False):   # 前月の当直がない確認で「このまま作る」を押した
+        create_bar_request = True
     CREATE_BAR_SLOT = st.empty()
     _last = st.session_state.get("create_bar_summary")
     if create_bar_request:
@@ -1723,7 +1725,7 @@ if st.session_state.get('result_needs_refresh'):
 if len(staff_df) > 0:
     with create_button_container:
         # 作成ボタンは画面の端の「🚀 当直案を作成」1つだけにする（同じ働きのボタンが2つあると迷うため）
-        create_clicked = create_bar_request
+        create_clicked = prev_month_guard(create_bar_request, year, month)   # 前月の当直が入っていなければ、作る前に確認する
         st.markdown("<div class='create-guide'>🚀 当直案は、画面のいちばん下の帯にある<b>「当直案を作成」</b>ボタンで作ります"
                     "<span>（どこまでスクロールしていても押せます）</span></div>", unsafe_allow_html=True)
         st.caption("※ 押すたびに、同じ条件でも違うパターンの当直案を作ります。気に入った案は、結果の緑のボタン（医師別の当直一覧のExcelと、掲示用のExcel）でダウンロードしてください（作成した当直案は途中保存には含まれません）。")
@@ -1734,6 +1736,7 @@ if len(staff_df) > 0:
 
                 if df_result is not None:
                     st.session_state['generated_signature'] = current_signature
+                    st.session_state['generated_prev_missing'] = fixed_prev_missing(year, month)   # 前月の当直がないまま作ったか
                     st.session_state['generated_year'] = year
                     st.session_state['generated_month'] = month
                     st.session_state['generated_warnings'] = error_reasons
@@ -1818,10 +1821,11 @@ if len(staff_df) > 0:
         alert_limits = {_k: int(st.session_state.get(f"alert_{_k}", _v) or 0) for _k, _v in MATRIX_COUNT_ALERTS.items()}
         _alerts = count_alert_messages(matrix_rows, alert_limits)
         _gnotes = annotate_group_diff(matrix_rows, staff_df, alert_limits.get('group_diff', 0))   # 同じグループの中で多い・少ない先生
+        _pvnote = mark_prev_missing_days(matrix_days, staff_df, year, month) if st.session_state.get('generated_prev_missing') else None
         _gapnotes = annotate_min_gap(matrix_rows, year, month, st.session_state.get('past_worked_dates') or {}, alert_limits.get('min_gap', 0))   # 当直の最小間隔
         # 計算結果のまとめ（不足・注意事項・当直回数のアラート）は、作成ボタンの下の1か所にまとめて出す
         with result_notice_container:
-            show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts, _gnotes, _gapnotes)
+            show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts, _gnotes, _gapnotes, _pvnote)
         st.markdown(duty_matrix_html(matrix_days, matrix_rows, year, month, alert_limits), unsafe_allow_html=True)
         try:
             # 上下の帯の赤いボタン（途中保存・当直案を作成）と見分けやすいよう、Excelらしい緑にする
