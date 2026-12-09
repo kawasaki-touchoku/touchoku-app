@@ -1750,9 +1750,14 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
             td_class = f' class="{col} hol{gap_class}"' if info['holiday'] else f' class="{col}{gap_class}"'
             if cell['type'] == 'shift':
                 bg, fg = MATRIX_SHIFT_COLORS.get(cell['shift'], ('#eee', '#000'))
-                wish_css = f'box-shadow:inset 0 0 0 3px {MATRIX_WISH_FRAME},inset 0 0 0 4px #ffffff;' if cell.get('wish') else ''
-                if cell.get('gapalert'):   # 間隔が近すぎる2つの当直：赤い枠で囲む
-                    wish_css += 'outline:3px solid #e03131;outline-offset:-1px;'
+                # 枠はマスの内側に描く（外側に描くと、となりのマス・下の行に隠れて太さがそろわないため）
+                frames = []
+                if cell.get('gapalert'):   # 間隔が近すぎる2つの当直：赤い枠で囲む（いちばん外側）
+                    frames.append('inset 0 0 0 3px #e03131')
+                if cell.get('wish'):       # 希望日が通った当直：茶色の枠（赤い枠があればその内側）
+                    w0 = 3 if cell.get('gapalert') else 0
+                    frames += [f'inset 0 0 0 {w0 + 3}px {MATRIX_WISH_FRAME}', f'inset 0 0 0 {w0 + 4}px #ffffff']
+                wish_css = f"box-shadow:{','.join(frames)};" if frames else ''
                 tr.append(f'<td class="{col}"><div class="cell" style="background:{bg};color:{fg};{wish_css}">{slot_label(cell["text"], "<br>")}</div></td>')
             elif cell['type'] == 'ng':
                 pm_class = ' pm' if cell.get('pm') else ''
