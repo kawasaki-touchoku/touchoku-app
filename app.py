@@ -4234,6 +4234,8 @@ def staff_roster_html(names, source, added=()):
 # 医師条件の表の列名（短い名前）・幅・説明。①（見るだけ）と③（編集用）で同じものを使う
 STAFF_SLOT_SHORT = {"A宿直": "A宿", "B宿直": "B宿", "外来宿直": "外宿", "A日直": "A日", "B日直": "B日", "外来日直": "外日"}
 STAFF_ROW_HEIGHT = 26
+STAFF_EDIT_ROW_HEIGHT = 34   # ③の入力用の表は、行のあいだにゆとりを持たせて、上下の行を見まちがえにくくする
+STAFF_EDIT_HEIGHT = 420      # ③の入力用の表の高さ（行を広げても、見える人数が前とあまり変わらないように）
 
 
 def staff_column_specs():
@@ -4261,6 +4263,9 @@ def staff_column_specs():
         STAFF_COMMENT_COLUMN: ("💬 先生からのコメント", 200, "comment",
             "先生からの「管理者へのコメント・要望」です。URLからの提出を取り込むか、②で紙から書き写すと入ります（この表では直せません）。"
             "長いコメントは途中まで表示されます。マスをクリックすると全文が出ます。"),
+        STAFF_NAME_ECHO_COLUMN: ("名前", 74, "comment",
+            "見るだけの列です。右のほうの列を直すときに、どの先生の行か分かるように、右端にも名前を出しています。"
+            "名前を直すのは左端の列です（左端で名前を直したときは、表を作り直したあとで右端も変わります）。"),
         STAFF_ANNUAL_COLUMN: ("📊 年間（1か月あたり）", 190, "comment",
             "「📊 年間の当直回数」で読み込んだ集計の、1か月あたりの回数です（計＝当直合計、外＝外来、日＝日直、休＝休日）。"
             "病棟＝計−外来、宿直＝計−日直、平日＝計−休日で分かります。見るだけで、この表では直せません。"),
@@ -4359,6 +4364,7 @@ STAFF_COLUMN_HINT_HTML = (
 
 # 医師条件の表（①・③）に、見るだけで出す「先生からのコメント」の列（専用URLから取り込んだもの。医師条件のデータには入れない）
 STAFF_COMMENT_COLUMN = "💬 先生からのコメント"
+STAFF_NAME_ECHO_COLUMN = "👤 名前（右端・見るだけ）"   # ③の入力用の表の右端にも名前を出す（右のほうの列を直すとき、どの先生の行か分かるように）
 
 
 STAFF_ANNUAL_COLUMN = "📊 年間（1か月あたり）"
@@ -4547,11 +4553,15 @@ def staff_table(df, editable, show_ng=False, max_height=300, ng_width=None, comm
         cols = [c for c in cols if c not in hidden_caps]   # 隠した列も、返す表にはそのまま残る
         st.markdown(staff_column_map_html(["先生の名前"] + [c for c in cols if c != NG_COLUMN and not str(c).startswith("_")], bool(hidden_caps)),
                     unsafe_allow_html=True)
-        kwargs = dict(num_rows="dynamic", use_container_width=True, height=300, column_order=cols,
+        # 右端にも名前（見るだけ）
+        df = df.copy()
+        df[STAFF_NAME_ECHO_COLUMN] = [clean_text(n) for n in df.index]
+        cols = cols + [STAFF_NAME_ECHO_COLUMN]
+        kwargs = dict(num_rows="dynamic", use_container_width=True, height=STAFF_EDIT_HEIGHT, column_order=cols,
                       column_config=staff_column_config(df.columns, as_index=True))
         try:
             try:
-                out = st.data_editor(df, row_height=STAFF_ROW_HEIGHT, **kwargs)
+                out = st.data_editor(df, row_height=STAFF_EDIT_ROW_HEIGHT, **kwargs)
             except TypeError:   # 古いStreamlitで row_height が使えない場合
                 out = st.data_editor(df, **kwargs)
         except Exception as e:
@@ -4559,14 +4569,14 @@ def staff_table(df, editable, show_ng=False, max_height=300, ng_width=None, comm
             st.error(f"医師条件の表を表示できませんでした。この画面の写真を管理担当者に送ってください。\n\n詳細：{type(e).__name__}: {e}")
             st.stop()
         if isinstance(out, pd.DataFrame):
-            out = out.drop(columns=[STAFF_COMMENT_COLUMN, STAFF_ANNUAL_COLUMN], errors="ignore")   # 見るだけの列は、医師条件のデータには入れない
+            out = out.drop(columns=[STAFF_COMMENT_COLUMN, STAFF_ANNUAL_COLUMN, STAFF_NAME_ECHO_COLUMN], errors="ignore")   # 見るだけの列は、医師条件のデータには入れない
         # 表で枠ごとの上限を空欄にした（または入れた）ら、その内容を今の表として残して描き直す
         # （列を出す・隠す判断は表を出す前に行うので、描き直さないと、空欄にしても列が出たまま・スイッチも押せないままになる）
         if isinstance(out, pd.DataFrame) and bool(slot_cap_values(out)) != bool(cap_values):
             year, month = st.session_state.get("staff_table_ym") or (None, None)
             _staff_apply_new_table(out.reset_index(), year, month, None)
             st.rerun()
-        slot_cap_switch(df.drop(columns=[STAFF_COMMENT_COLUMN, STAFF_ANNUAL_COLUMN], errors="ignore"), locked=bool(cap_values))
+        slot_cap_switch(df.drop(columns=[STAFF_COMMENT_COLUMN, STAFF_ANNUAL_COLUMN, STAFF_NAME_ECHO_COLUMN], errors="ignore"), locked=bool(cap_values))
     else:
         cols = ["先生の名前"] + [c for c in df.columns if str(c).startswith("備考")] \
             + [c for c in df.columns if c != "先生の名前" and not str(c).startswith("備考") and (show_ng or c != NG_COLUMN)]
