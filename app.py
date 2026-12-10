@@ -257,7 +257,7 @@ def fixed_rows_for_editor(df):
     rows = []
     for _, r in df.iterrows():
         base = {c: _text(r[c]) for c in df.columns}
-        names = {s: [n.strip() for n in re.split(r"[、,]+", base[s]) if n.strip()] for s in FIXED_SLOT_COLUMNS}
+        names = {s: [n.strip() for n in re.split(r"[、､,，]+", base[s]) if n.strip()] for s in FIXED_SLOT_COLUMNS}
         k = max([len(v) for v in names.values()] + [1])
         for i in range(k):
             row = dict(base)
@@ -7647,7 +7647,7 @@ ANNUAL_KEEP_MONTHS = 24   # 途中保存に残す月の数（これより古い�
 def annual_split_names(value):
     """マスの名前を1人ずつに分ける（「未決定」「未定」や不足の印は除く）。"""
     names = []
-    for n in re.split(r"[、,，・/／\n\s]+", clean_text(value)):
+    for n in re.split(r"[、､,，・･/／\n\s]+", clean_text(value)):   # 読点・カンマ・中黒は、半角（､ ･）も全角も区切りにする
         n = n.strip()
         if n and n not in ("-", "－", "―", "ー", "未定", "未決定", "⚠️未決定", "nan", "None") and "不足" not in n:
             names.append(n)
