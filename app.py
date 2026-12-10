@@ -572,7 +572,8 @@ def fixed_section_ui(restored_state, start, end, year, month, words, example, te
     with prev_extra:
         # 前月（期間の前）だけ勤務した先生：困ったときに開く欄にする（医師条件の「➕ 先生を追加する」と混ざらないように）
         with st.expander(f"選びたい先生が、名前の一覧に出てこないとき（{words['who']}）", expanded=False):
-            st.caption(f"医師条件にいない先生の名前を入れると、この表で選べるようになります（{words['cur_word']}の当直案には入りません）。")
+            st.caption(f"医師条件にいない先生の名前を入れると、この表で選べるようになります（{words['cur_word']}の当直案の計算には入りません。"
+                       f"下の「2」の表で{words['cur_word']}の日付に選んだ場合は、応援の先生などとしてその枠を担当します）。")
             c_in, c_btn = st.columns([3, 2], vertical_alignment="center")
             with c_in:
                 st.text_input("先生の名前", key="fixed_extra_input", placeholder="例：佐藤", label_visibility="collapsed")
@@ -2699,6 +2700,29 @@ def validate_staff_inputs(df, year, month):
     return df, errors
 
 
+def is_fixed_name(value):
+    """確定当直のマスの中の、先生の名前らしいもの（空欄・「-」・「⚠️不足」などは名前ではない）。"""
+    v = clean_text(value)
+    return v not in ('', '-', 'nan', 'None', 'NaN') and '不足' not in v
+
+
+def outside_fixed_notes(fixed_df, doctors, in_range, year, month):
+    """今月（期間中）の確定当直に入っている、医師条件にいない先生の知らせ。"""
+    notes = []
+    if fixed_df is None or '日付' not in fixed_df:
+        return notes
+    for _, row in fixed_df.iterrows():
+        dt = parse_shift_date(row.get('日付', ''), year, month)
+        if dt is None or not in_range(dt):
+            continue
+        for s in ALL_SHIFT_TYPES:
+            for name in re.split(r'[、,]+', clean_text(row.get(s, ''))):
+                name = name.strip()
+                if is_fixed_name(name) and name not in doctors:
+                    notes.append(f'{name}：{dt.month}/{dt.day} {s}は、医師条件にいない先生として当直案に入れました（その枠は埋まっている扱いです。回数・勤務間隔の計算には入りません）。')
+    return notes
+
+
 def validate_fixed_inputs(df, doctors, year, month, holidays=None):
     """確定当直の入力チェック。holidays を渡すと、対象月の平日に日直が入っていないかも確認する。"""
     errors = []
@@ -2728,11 +2752,9 @@ def validate_fixed_inputs(df, doctors, year, month, holidays=None):
             if (holidays is not None and s in DAY_SHIFTS and (dt.year, dt.month) == (year, month)
                     and not is_holiday_date(dt, year, month, holidays)):
                 errors.append(f'確定当直 {dt.month}/{dt.day} {s}：平日には日直がありません。この日に日直を設ける場合は、上のカレンダーで「休日にする」にチェックを入れてください。')
-            names = list(dict.fromkeys(n.strip() for n in re.split('[、,]', val)))
-            for name in names:
-                # 前月・翌月の日付は、医師条件にいない先生（前月だけ勤務した先生など）でもよい（勤務間隔の計算には使わない）
-                if name not in doctors and (dt.year, dt.month) == (year, month):
-                    errors.append(f'確定当直 {dt.month}/{dt.day} {s}：先生の名前「{name}」が医師条件の名前と一致しません。今月の日付には、医師条件の先生を入れてください。')
+            # 医師条件にいない先生も入れてよい。
+            # 前月・翌月の日付：勤務間隔の計算には使わない。今月の日付：応援の先生などとして、その枠は埋まっている扱いにする。
+            names = list(dict.fromkeys(n.strip() for n in re.split('[、,]', val) if is_fixed_name(n)))
             df.at[i, s] = '、'.join(names)
     return df, errors
 
@@ -2893,6 +2915,7 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
 
     # --- 確定当直（前月・今月・翌月）の読み取り ---
     fixed_specific = {doc: set() for doc in doctors}
+    outside_fixed = {}   # (日, 枠) → 医師条件にいない先生（応援の先生など）。その枠は埋まっている扱い
     if fixed_df is not None:
         for _, row in fixed_df.iterrows():
             date_obj = parse_shift_date(row.get('日付', ''), target_year, target_month)
@@ -2903,6 +2926,10 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
                     for doc_val in re.split(r'[、,]+', str(row[s_type])):
                         doc_val = doc_val.strip()
                         if doc_val not in doctors:
+                            if is_fixed_name(doc_val) and (date_obj.year, date_obj.month) == (target_year, target_month):
+                                outside = outside_fixed.setdefault((date_obj.day, s_type), [])
+                                if doc_val not in outside:
+                                    outside.append(doc_val)
                             continue
                         if (date_obj.year, date_obj.month) == (target_year, target_month):
                             absolute_req_specific[doc_val].append((date_obj.day, s_type))
@@ -2963,7 +2990,8 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
         fixed_docs_count = sum(1 for doc in doctors if (d, s) in absolute_req_specific[doc])
         if d in locked_days:
             return fixed_docs_count
-        return max(multi_slots_dict.get((d, s), 1), fixed_docs_count)
+        # 医師条件にいない先生が入っている分は、もう埋まっている
+        return max(multi_slots_dict.get((d, s), 1) - len(outside_fixed.get((d, s), [])), fixed_docs_count)
 
     def total_cap(doc):
         return max(max_shifts_total[doc], len(absolute_req_days[doc]) + len(absolute_req_specific[doc]))
@@ -3064,7 +3092,7 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
             for s in ALL_SHIFT_TYPES:
                 row[s] = "-"
             for s in daily_active_shifts[d]:
-                names = [doc for doc in doctors if value_of((d, doc, s)) == 1]
+                names = [doc for doc in doctors if value_of((d, doc, s)) == 1] + list(outside_fixed.get((d, s), []))
                 missing = missing_of((d, s)) if missing_of else 0
                 if missing > 0:
                     names.append(f"⚠️不足({missing}名)")
@@ -3237,6 +3265,8 @@ def generate_shift(target_year, target_month, staff_df, custom_holidays, multi_s
     if errors: return None, False, errors, None, None
     result, success, warnings, past, future = _generate_shift_core(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance)
     if result is not None:
+        warnings += outside_fixed_notes(fixed_df, staff_df['先生の名前'].astype(str).tolist(),
+                                        lambda dt: (dt.year, dt.month) == (target_year, target_month), target_year, target_month)
         warnings += audit_schedule(result, staff_df, target_year, target_month, custom_holidays, multi_slots_dict, past, future, next_month_special_holiday)
         success = not any('⚠️不足' in str(v) for s in ALL_SHIFT_TYPES for v in result[s])
     return result, success, list(dict.fromkeys(warnings)), past, future
@@ -6439,6 +6469,7 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
 
     # --- 確定当直（前月・今月・翌月）の読み取り ---
     fixed_specific = {doc: set() for doc in doctors}
+    outside_fixed = {}   # (日, 枠) → 医師条件にいない先生（応援の先生など）。その枠は埋まっている扱い
     if fixed_df is not None:
         for _, row in fixed_df.iterrows():
             date_obj = parse_shift_date(row.get('日付', ''), target_year, target_month)
@@ -6449,6 +6480,10 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
                     for doc_val in re.split(r'[、,]+', str(row[s_type])):
                         doc_val = doc_val.strip()
                         if doc_val not in doctors:
+                            if is_fixed_name(doc_val) and P.index(date_obj) is not None:
+                                outside = outside_fixed.setdefault((P.index(date_obj), s_type), [])
+                                if doc_val not in outside:
+                                    outside.append(doc_val)
                             continue
                         if P.index(date_obj) is not None:
                             absolute_req_specific[doc_val].append((P.index(date_obj), s_type))
@@ -6509,7 +6544,8 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
         fixed_docs_count = sum(1 for doc in doctors if (d, s) in absolute_req_specific[doc])
         if d in locked_days:
             return fixed_docs_count
-        return max(multi_slots_dict.get((d, s), 1), fixed_docs_count)
+        # 医師条件にいない先生が入っている分は、もう埋まっている
+        return max(multi_slots_dict.get((d, s), 1) - len(outside_fixed.get((d, s), [])), fixed_docs_count)
 
     def total_cap(doc):
         return max(max_shifts_total[doc], len(absolute_req_days[doc]) + len(absolute_req_specific[doc]))
@@ -6610,7 +6646,7 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
             for s in ALL_SHIFT_TYPES:
                 row[s] = "-"
             for s in daily_active_shifts[d]:
-                names = [doc for doc in doctors if value_of((d, doc, s)) == 1]
+                names = [doc for doc in doctors if value_of((d, doc, s)) == 1] + list(outside_fixed.get((d, s), []))
                 missing = missing_of((d, s)) if missing_of else 0
                 if missing > 0:
                     names.append(f"⚠️不足({missing}名)")
@@ -6876,11 +6912,9 @@ def period_validate_fixed_inputs(df, doctors, P, holidays=None):
             if (holidays is not None and s in DAY_SHIFTS and P.index(dt) is not None
                     and not period_is_holiday_date(P, dt, holidays)):
                 errors.append(f'確定当直 {dt.month}/{dt.day} {s}：平日には日直がありません。この日に日直を設ける場合は、上のカレンダーで「休日にする」にチェックを入れてください。')
-            names = list(dict.fromkeys(n.strip() for n in re.split('[、,]', val)))
-            for name in names:
-                # 期間の前後の日付は、医師条件にいない先生（前月だけ勤務した先生など）でもよい（勤務間隔の計算には使わない）
-                if name not in doctors and P.index(dt) is not None:
-                    errors.append(f'確定当直 {dt.month}/{dt.day} {s}：先生の名前「{name}」が医師条件の名前と一致しません。期間中の日付には、医師条件の先生を入れてください。')
+            # 医師条件にいない先生も入れてよい。
+            # 期間の前後の日付：勤務間隔の計算には使わない。期間中の日付：応援の先生などとして、その枠は埋まっている扱いにする。
+            names = list(dict.fromkeys(n.strip() for n in re.split('[、,]', val) if is_fixed_name(n)))
             df.at[i, s] = '、'.join(names)
     return df, errors
 
@@ -6940,6 +6974,8 @@ def period_generate_shift(P, staff_df, custom_holidays, multi_slots_dict, fixed_
     if errors: return None, False, errors, None, None
     result, success, warnings, past, future = _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance)
     if result is not None:
+        warnings += outside_fixed_notes(fixed_df, staff_df['先生の名前'].astype(str).tolist(),
+                                        lambda dt: P.index(dt) is not None, P.year, P.month)
         result_idx = result.assign(_idx=range(1, len(result) + 1))
         warnings += period_audit_schedule(result_idx, staff_df, P, custom_holidays, multi_slots_dict, past, future, next_month_special_holiday)
         success = not any('⚠️不足' in str(v) for s in ALL_SHIFT_TYPES for v in result[s])
