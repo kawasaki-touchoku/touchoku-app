@@ -1382,6 +1382,14 @@ def build_duty_matrix(df_result, staff_df, year, month, custom_holidays, next_mo
     return days, rows
 
 
+SLOT_SHORT_LABELS = {"A宿直": "A宿", "B宿直": "B宿", "外来宿直": "外宿", "A日直": "A日", "B日直": "B日", "外来日直": "外日"}
+
+
+def short_slot_label(text):
+    """「画面の幅に合わせる」表示のときの短い枠名（A宿直→A宿、外来日直→外日）。同じ日に2つあれば改行して並べる。"""
+    return "<br>".join(html_escape(SLOT_SHORT_LABELS.get(name, name)) for name in str(text).split("/"))
+
+
 def slot_label(text, newline):
     """
     セルに入れる枠名の改行位置を決める。「外来宿直」は「外来／宿直」で区切り、
@@ -1725,7 +1733,7 @@ def group_diff_setting_ui():
                     unsafe_allow_html=True)
 
 
-def duty_matrix_html(days, rows, year, month, alerts=None):
+def duty_matrix_html(days, rows, year, month, alerts=None, fit=False):
     def head_color(info):
         return MATRIX_HOLIDAY_HEAD if info['kind'] == 'holiday' else (MATRIX_SATURDAY_HEAD if info['kind'] == 'saturday' else '#243247')
 
@@ -1811,13 +1819,26 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
 @media (hover:none){.dm .memo .tip{display:none !important}}
 .dm-legend{display:flex;flex-wrap:wrap;gap:10px;font-size:12px;margin:2px 0 6px;color:#243247}
 .dm-legend span{display:inline-flex;align-items:center;gap:4px}
+.dm .sf{display:none}
+/* 「⤢ 画面の幅に合わせる」：グループ・翌日PM duty・メモの列を隠し、当直を短く出して、表を画面の幅に収める */
+.dmfit .dm-wrap{overflow-x:auto}
+.dmfit table.dm{width:100%;table-layout:fixed}
+.dmfit .dm .gp,.dmfit .dm .pmcol,.dmfit .dm .memo,.dmfit .dm .fx{display:none}
+.dmfit .dm th.nm{width:62px}.dmfit .dm .nm{font-size:12px;padding:0 4px;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dmfit .dm th.sum{width:30px;font-size:10px;padding:0}.dmfit .dm td.sum{font-size:11px;padding:0}
+.dmfit .dm th.gph,.dmfit .dm th.gdh{width:50px}
+.dmfit .dm .cell{width:auto;font-size:9.5px;padding:1px 1px;min-height:24px}
+.dmfit .dm thead th{font-size:11px}
+.dmfit .dm td.gpc small{font-size:8px}.dmfit .dm .gpa,.dmfit .dm .gdp{padding:0 4px;font-size:10px}
+.dmfit .dm .lf{display:none}.dmfit .dm .sf{display:inline}
 .dm-legend i{display:inline-block;min-width:34px;padding:1px 4px;border:1px solid #d8dde5;border-radius:3px;font-style:normal;font-weight:700;text-align:center;font-size:11px}
 </style>"""
     legend = [matrix_legend_html(alerts)]
 
     has_group = any(row.get('group') for row in rows)   # グループの設定がある先生がいれば、名前の右に「グループ」の列を出す
-    gcol_th = '<th class="gp">グループ</th>' if has_group else ''
-    gcol_td = '<td class="gp"></td>' if has_group else ''
+    side = not fit   # 「画面の幅に合わせる」ときは、グループ・翌日PM duty・メモの列を作らない
+    gcol_th = '<th class="gp">グループ</th>' if has_group and side else ''
+    gcol_td = '<td class="gp"></td>' if has_group and side else ''
     gcolors = group_row_colors(rows) if has_group else {}
     show_gd = has_group and bool((MATRIX_COUNT_ALERTS if alerts is None else alerts).get('group_diff'))   # 右端に「中央値との差」の列を出す
     show_gap = any(row.get('gap_done') for row in rows)   # 右端に「最小間隔」の列を出す（間隔を計算した一覧だけ）
@@ -1827,10 +1848,10 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
     pv_word = "前月" if st.session_state.get("fixed_prev_word", "前月") == "前月" else "期間前"   # 帯・見出しに入る短い言い方
     head = []
     if pv_n:
-        head.append(f'<tr class="pvband"><th class="pvx" colspan="{4 if has_group else 3}"></th>'
+        head.append(f'<tr class="pvband"><th class="pvx"></th>' + (f'<th class="pvx fx" colspan="{3 if has_group else 2}"></th>' if side else '') +
                     f'<th class="pvn" colspan="{pv_n}" title="{pv_word}の当直が入っていないため、{prev_end_word(pv_word)}の当直からの勤務間隔を確かめていない日">◀ {pv_word}分なし</th>'
                     f'<th class="pvx" colspan="{len(days) - pv_n + n_sum}"></th></tr>')
-    head.append(f'<tr><th class="nm">名前</th>{gcol_th}<th class="pmcol">翌日<br>PM duty</th><th class="memo">メモ</th>')
+    head.append(f'<tr><th class="nm">名前</th>{gcol_th}' + ('<th class="pmcol">翌日<br>PM duty</th><th class="memo">メモ</th>' if side else ''))
     for info in days:
         miss_class = ' class="miss"' if info['shortage'] else ''
         miss_class = f' class="c{info["day"]}{" miss" if info["shortage"] else ""}{" pvd" if info.get("prev_missing") else ""}"'
@@ -1845,8 +1866,8 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
     n_doctors = max(len(rows), 1)
     # 左に固定するのは名前の列の幅だけ（「NG人数」）。説明は固定しない残りの列に入れる（横にスクロールしたとき、この行だけ出っぱらないように）
     ng_tr = ['<tr class="ngcount"><td class="nm" style="background:#ffe2c2;color:#7a3a00;font-weight:800">NG人数</td>'
-             f'<td colspan="{3 if has_group else 2}" style="background:#ffe2c2;color:#7a3a00;font-size:10px;font-weight:700;text-align:left;'
-             'white-space:normal;line-height:1.2;padding:0 4px">（翌日PM duty含む）</td>']
+             + (f'<td class="fx" colspan="{3 if has_group else 2}" style="background:#ffe2c2;color:#7a3a00;font-size:10px;font-weight:700;text-align:left;'
+                'white-space:normal;line-height:1.2;padding:0 4px">（翌日PM duty含む）</td>' if side else '')]
     def ng_bg(cnt):
         ratio = cnt / n_doctors
         return '#ffffff' if ratio == 0 else ('#ffefdc' if ratio < 0.25 else ('#ffd2a1' if ratio < 0.5 else '#ffad5c'))
@@ -1867,8 +1888,10 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
         g_first = idx == 0 or row.get('group', '') != rows[idx - 1].get('group', '')
         g_mid = f'<b>グループの中央値 {row["gmid"]:g}回</b>' if show_gd and g_first and row.get('gmid') is not None else ''
         gst = f' style="background-color:{gcolors[row["group"]]}"' if row.get('group') in gcolors else ''   # グループの色（名前とグループの列だけ）
-        gtd = f'<td class="gp"{gst} title="{html_escape(row.get("group", ""))}">{html_escape(row.get("group", ""))}{g_mid}</td>' if has_group else ''
-        tr = [f'<tr{gsep}><td class="nm"{gst}>{html_escape(row["name"])}</td>{gtd}<td class="pmcol">{html_escape(row["pm_duty"])}</td>{memo_cell_html(row, tip_up)}']
+        gtd = f'<td class="gp"{gst} title="{html_escape(row.get("group", ""))}">{html_escape(row.get("group", ""))}{g_mid}</td>' if has_group and side else ''
+        nm_title = f' title="{html_escape(row["name"])}（{html_escape(row.get("group", ""))}）"' if row.get('group') and not side else ''
+        tr = [f'<tr{gsep}><td class="nm"{gst}{nm_title}>{html_escape(row["name"])}</td>{gtd}'
+              + (f'<td class="pmcol">{html_escape(row["pm_duty"])}</td>{memo_cell_html(row, tip_up)}' if side else '')]
         for info, cell in zip(days, row['cells']):
             col = f'c{info["day"]}'   # 列（日付）ごとの印。カーソルを合わせた列を色付けするのに使う
             gap_class = ' gap' if cell.get('gap') else ''
@@ -1883,7 +1906,8 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
                     w0 = 3 if cell.get('gapalert') else 0
                     frames += [f'inset 0 0 0 {w0 + 3}px {MATRIX_WISH_FRAME}', f'inset 0 0 0 {w0 + 4}px #ffffff']
                 wish_css = f"box-shadow:{','.join(frames)};" if frames else ''
-                tr.append(f'<td class="{col}"><div class="cell" style="background:{bg};color:{fg};{wish_css}">{slot_label(cell["text"], "<br>")}</div></td>')
+                tr.append(f'<td class="{col}"><div class="cell" style="background:{bg};color:{fg};{wish_css}">'
+                          f'<span class="lf">{slot_label(cell["text"], "<br>")}</span><span class="sf">{short_slot_label(cell["text"])}</span></div></td>')
             elif cell['type'] == 'ng':
                 pm_class = ' pm' if cell.get('pm') else ''
                 tr.append(f'<td{td_class}><div class="cell ng{pm_class}">{cell["text"]}</div></td>')
@@ -1906,7 +1930,7 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
     # 当直が決まっていない枠：枠ごとに1行、その枠の色で表示
     for k, (slot, j) in enumerate(shortage_lines(days)):
         first = ' first' if k == 0 else ''
-        tr = [f'<tr class="short{first}"><td class="nm">⚠️ 未決定</td>{gcol_td}<td></td><td></td>']
+        tr = [f'<tr class="short{first}"><td class="nm">⚠️ 未決定</td>{gcol_td}' + ('<td class="fx"></td><td class="fx"></td>' if side else '')]
         bg, fg = MATRIX_SHIFT_COLORS[slot]
         slot_total = 0
         for info in days:
@@ -1914,7 +1938,8 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
             if count > j:
                 slot_total += 1
                 label = slot_label(slot, "<br>")
-                tr.append(f'<td class="c{info["day"]}"><div class="cell" style="background:{bg};color:{fg};white-space:normal;line-height:1.15;font-size:10px">{label}</div></td>')
+                tr.append(f'<td class="c{info["day"]}"><div class="cell" style="background:{bg};color:{fg};white-space:normal;line-height:1.15;font-size:10px">'
+                          f'<span class="lf">{label}</span><span class="sf">{short_slot_label(slot)}</span></div></td>')
             else:
                 tr.append(f'<td class="c{info["day"]}"></td>')
         tr.append(f'<td class="sum" colspan="{n_sum}" style="color:#c0392b">{slot_total}枠</td></tr>')
@@ -1939,7 +1964,18 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
                  # カーソルのあるマス：4辺を太めに囲む
                  + f".dm tbody td:hover{{outline:3px solid {C};outline-offset:-2px}}"
                  "</style>")
-    return css + hover_css + ''.join(legend) + f'<div class="dm-wrap"><table class="dm"><thead>{"".join(head)}</thead><tbody>{"".join(body)}</tbody></table></div>'
+    # 「画面の幅に合わせる」：列の幅を決めておく（名前・右端の回数は固定、日付の列は残りを等しく分ける）
+    cols = ('<colgroup><col style="width:64px">' + '<col>' * len(days) + '<col style="width:30px">' * len(MATRIX_COUNT_COLUMNS)
+            + ('<col style="width:52px">' if show_gap else '') + ('<col style="width:52px">' if show_gd else '') + '</colgroup>') if fit else ''
+    table = f'<div class="dm-wrap"><table class="dm">{cols}<thead>{"".join(head)}</thead><tbody>{"".join(body)}</tbody></table></div>'
+    return css + hover_css + ''.join(legend) + (f'<div class="dmfit">{table}</div>' if fit else table)
+
+
+def matrix_fit_toggle():
+    """医師別の当直一覧の「⤢ 画面の幅に合わせる」スイッチ。戻り値：オンかどうか"""
+    return st.toggle("⤢ 画面の幅に合わせる", key="matrix_fit",
+                     help="オンにすると、横にスクロールしなくても1か月分が見えるように、表を画面の幅に収めます。"
+                          "「グループ」「翌日PM duty」「メモ」の列を隠し、当直を「A宿」「外日」のように短く出します。メモを見るときはオフにしてください。")
 
 
 def html_escape(text):
@@ -10211,7 +10247,8 @@ if len(staff_df) > 0:
         # 計算結果のまとめ（不足・注意事項・当直回数のアラート）は、作成ボタンの下の1か所にまとめて出す
         with result_notice_container:
             show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts, _gnotes, _gapnotes, _pvnote)
-        st.markdown(duty_matrix_html(matrix_days, matrix_rows, year, month, alert_limits), unsafe_allow_html=True)
+        _fit = matrix_fit_toggle()   # ⤢ 画面の幅に合わせる
+        st.markdown(duty_matrix_html(matrix_days, matrix_rows, year, month, alert_limits, fit=_fit), unsafe_allow_html=True)
         try:
             # 上下の帯の赤いボタン（途中保存・当直案を作成）と見分けやすいよう、Excelらしい緑にする
             st.markdown("<style>.st-key-xlsx_download button{background:#1d6f42 !important;border:1px solid #1d6f42 !important;color:#fff !important;font-weight:700}"
