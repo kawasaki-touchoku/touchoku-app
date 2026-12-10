@@ -5618,8 +5618,8 @@ def paper_ng_form_xlsx(title, days, notes, show_locked=False):
     """
     紙で配る「当直不可日」の用紙（A4縦1枚のExcel）を作る。
     days は [(日付, 休日か, 別途決定か, 表に出す日付の文字)]。氏名・締め切り・提出先・管理者へのコメントは空欄（印刷してから手で書く）。
-    休日は「日直」「宿直」の2つの欄、平日は「宿直」の欄だけ（日直の欄は斜線）。別途決定の日は、show_locked でなければ灰色の点線のマスにする。
-    白黒で印刷しても分かるように、色だけに頼らない（休日は日付の帯を灰色にして「休日」と書き、枠を太くする。平日の日直は濃い斜線）。
+    休日は「日直」「宿直」の2つの欄、平日は「宿直」の大きな欄1つだけ。別途決定の日は、show_locked でなければうすい灰色の点線のマスに「記入不要」と書く。
+    白黒で印刷・コピーしても分かるように、色や斜線に頼らない（休日は日付の帯を灰色にして「休日」と書き、枠を太くする）。
     """
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -5676,11 +5676,25 @@ def paper_ng_form_xlsx(title, days, notes, show_locked=False):
         put(r, day_cols[0], text.strip(), size=10.5)
         r += 1
     r += 1
-    ws.row_dimensions[r].height = 34
+    # 書き方：いちばん大事な1行は、大きな太字を太い黒枠で囲んで目立たせる（白黒で印刷しても目立つように、色に頼らない）
+    ws.row_dimensions[r].height = 40
     ws.merge_cells(f"{first}{r}:{last}{r}")
-    how = put(r, day_cols[0], "入れない日の「日直」「宿直」の欄に×を書いてください（休日は日直・宿直の両方、平日は宿直だけ。斜線の欄は書かなくてよい）。", size=10)
-    how.fill = PatternFill("solid", fgColor="EDEDED")
-    how.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    how = put(r, day_cols[0], "当直に入れない日の「日直」「宿直」の欄に、 × を書いてください", size=15, bold=True, color="111111", align="center")
+    how.fill = PatternFill("solid", fgColor="FFF2CC")
+    thick = Side(style="thick", color="111111")
+    for c in range(day_cols[0], day_cols[-1] + 1):
+        ws.cell(row=r, column=c).border = Border(left=thick if c == day_cols[0] else None, right=thick if c == day_cols[-1] else None, top=thick, bottom=thick)
+    r += 1
+    ws.row_dimensions[r].height = 30
+    ws.merge_cells(f"{first}{r}:{last}{r}")
+    how2 = put(r, day_cols[0], "休日は「日直」「宿直」の両方、平日は「宿直」の欄だけです。「記入不要」の日は、ご記入いただく必要はありません。", size=10.5)
+    how2.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    r += 1
+    ws.row_dimensions[r].height = 32
+    ws.merge_cells(f"{first}{r}:{last}{r}")
+    note = put(r, day_cols[0], "※ この用紙は、当直に入れない日（当直不可日）をうかがうものです。○などの印を付けていただいても、"
+                               "当直の希望日としてはお受けできませんので、ご了承ください。", size=10, bold=True, color="333333")
+    note.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
     r += 2
     for i, w in enumerate(WEEKDAYS_JA):
         put(r, day_cols[i], w, size=12, bold=True, align="center",
@@ -5708,9 +5722,10 @@ def paper_ng_form_xlsx(title, days, notes, show_locked=False):
                 side = Side(style="dashed", color=line)
                 for rr, top, bottom in ((r_date, True, False), (r_day, False, False), (r_night, False, True)):
                     cell = ws.cell(row=rr, column=c)
-                    cell.fill = PatternFill("solid", fgColor="BFBFBF")
+                    cell.fill = PatternFill("solid", fgColor="E7E7E7")
                     cell.border = Border(left=side, right=side, top=side if top else None, bottom=side if bottom else None)
                 put(r_date, c, label, size=13, bold=True, color="595959", align="center")
+                put(r_day, c, "記入不要", size=9, bold=True, color="404040", align="center")
                 continue
             outline = Side(style="medium" if hol else "thin", color=hol_line if hol else line)   # 休日は太い枠
             inner = Side(style="thin", color=line)
@@ -5730,10 +5745,13 @@ def paper_ng_form_xlsx(title, days, notes, show_locked=False):
             day_cell = ws.cell(row=r_day, column=c)
             if hol:
                 put(r_day, c, "日直", size=7.5, bold=True, color="404040", valign="top")
+                day_cell.border = Border(left=outline, right=outline, bottom=inner)
+                put(r_night, c, "宿直", size=7.5, bold=True, color="404040", valign="top")
             else:
-                day_cell.fill = PatternFill("lightUp", fgColor=pale, bgColor="FFFFFF")   # 平日の日直は書かなくてよい（斜線）
-            day_cell.border = Border(left=outline, right=outline, bottom=inner)
-            put(r_night, c, "宿直", size=7.5, bold=True, color="404040", valign="top")
+                # 平日は日直がないので、日直と宿直の2段をまとめて「宿直」の大きな欄にする（斜線はコピーすると分かりにくいため使わない）
+                ws.merge_cells(start_row=r_day, start_column=c, end_row=r_night, end_column=c)
+                put(r_day, c, "宿直", size=7.5, bold=True, color="404040", valign="top")
+                day_cell.border = Border(left=outline, right=outline)
             ws.cell(row=r_night, column=c).border = Border(left=outline, right=outline, bottom=outline)
         cur += datetime.timedelta(days=7)
         r += 4
