@@ -5685,12 +5685,14 @@ def paper_ng_form_xlsx(title, days, notes, show_locked=False):
     for c in range(day_cols[0], day_cols[-1] + 1):
         ws.cell(row=r, column=c).border = Border(left=thick if c == day_cols[0] else None, right=thick if c == day_cols[-1] else None, top=thick, bottom=thick)
     r += 1
-    ws.row_dimensions[r].height = 30
-    ws.merge_cells(f"{first}{r}:{last}{r}")
-    how2 = put(r, day_cols[0], "休日は「日直」「宿直」の両方、平日は「宿直」の欄だけです。「記入不要」の日は、ご記入いただく必要はありません。", size=10.5)
-    how2.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    ws.row_dimensions[r].height = 8   # 太い枠のすぐ下に文字がくっつかないよう、少しあける
     r += 1
-    ws.row_dimensions[r].height = 32
+    ws.row_dimensions[r].height = 36
+    ws.merge_cells(f"{first}{r}:{last}{r}")
+    how2 = put(r, day_cols[0], "・休日は「日直」「宿直」の両方、平日は「宿直」の欄だけです。\n・「記入不要」の日は、ご記入いただく必要はありません。", size=10.5)
+    how2.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    r += 1
+    ws.row_dimensions[r].height = 36
     ws.merge_cells(f"{first}{r}:{last}{r}")
     note = put(r, day_cols[0], "※ この用紙は、当直に入れない日（当直不可日）をうかがうものです。○などの印を付けていただいても、"
                                "当直の希望日としてはお受けできませんので、ご了承ください。", size=10, bold=True, color="333333")
@@ -5724,13 +5726,14 @@ def paper_ng_form_xlsx(title, days, notes, show_locked=False):
                     cell = ws.cell(row=rr, column=c)
                     cell.fill = PatternFill("solid", fgColor="E7E7E7")
                     cell.border = Border(left=side, right=side, top=side if top else None, bottom=side if bottom else None)
-                put(r_date, c, label, size=13, bold=True, color="595959", align="center")
+                put(r_date, c, int(label) if str(label).isdigit() else label, size=13, bold=True, color="595959", align="center")
                 put(r_day, c, "記入不要", size=9, bold=True, color="404040", align="center")
                 continue
             outline = Side(style="medium" if hol else "thin", color=hol_line if hol else line)   # 休日は太い枠
             inner = Side(style="thin", color=line)
             color = "1F4E8C" if (hol and d.weekday() == 5) else ("A61B29" if hol else "1F2937")
-            dc = put(r_date, c, f"{label}　休日" if hol else label, size=13, bold=True, color=color, align="center")
+            # 日付は数字として入れる（文字で入れると、Excelでマスの左上に緑の三角〈数値が文字列〉が出るため）
+            dc = put(r_date, c, f"{label}　休日" if hol else (int(label) if str(label).isdigit() else label), size=13, bold=True, color=color, align="center")
             if hol:
                 # 日付の後ろの「休日」は小さく、黒で（白黒でも休日と分かるように）
                 try:
