@@ -1843,7 +1843,10 @@ def duty_matrix_html(days, rows, year, month, alerts=None):
     body = []
     # 日ごとのNG人数（翌日PM dutyを含む）。多い日ほど濃い色にする
     n_doctors = max(len(rows), 1)
-    ng_tr = [f'<tr class="ngcount"><td class="nm" colspan="{4 if has_group else 3}" style="background:#ffe2c2;color:#7a3a00;font-weight:800">NG人数（翌日PM duty含む）</td>']
+    # 左に固定するのは名前の列の幅だけ（「NG人数」）。説明は固定しない残りの列に入れる（横にスクロールしたとき、この行だけ出っぱらないように）
+    ng_tr = ['<tr class="ngcount"><td class="nm" style="background:#ffe2c2;color:#7a3a00;font-weight:800">NG人数</td>'
+             f'<td colspan="{3 if has_group else 2}" style="background:#ffe2c2;color:#7a3a00;font-size:10px;font-weight:700;text-align:left;'
+             'white-space:normal;line-height:1.2;padding:0 4px">（翌日PM duty含む）</td>']
     def ng_bg(cnt):
         ratio = cnt / n_doctors
         return '#ffffff' if ratio == 0 else ('#ffefdc' if ratio < 0.25 else ('#ffd2a1' if ratio < 0.5 else '#ffad5c'))
