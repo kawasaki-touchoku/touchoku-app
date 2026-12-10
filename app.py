@@ -1273,12 +1273,36 @@ MATRIX_COUNT_GROUP_STARTS = ('ward', 'night', 'weekday', 'total')  # セット�
 MATRIX_SATURDAY_HEAD = '#1f6fbf'
 
 
+def matrix_outside_slots(result_row, doctor_set):
+    """その日の当直案の行から、医師条件にいない先生（応援の先生など）と、その先生が入った枠を返す。"""
+    out = {}
+    for s in RESULT_COLUMNS[2:]:
+        for name in re.split(r'[、,]', str(result_row[s])):
+            name = name.strip()
+            if is_fixed_name(name) and name not in doctor_set:
+                out.setdefault(name, []).append(s)
+    return out
+
+
+def matrix_ext_rows(days):
+    """医師別の当直一覧の下に出す「応援」の行：[(名前, {何列目: [枠]})]。出てきた順。"""
+    rows = {}
+    for i, info in enumerate(days):
+        for name, slots in info.get('ext', {}).items():
+            rows.setdefault(name, {})[i] = slots
+    return list(rows.items())
+
+
+MATRIX_EXT_NOTE = "応援＝医師条件にいない先生（確定当直で入れた枠だけ表示。回数・NG人数・アラートには入れません）"
+
+
 def build_duty_matrix(df_result, staff_df, year, month, custom_holidays, next_month_special_holiday=False, comments=None, gap_blocked=None):
     """
     医師ごと・日ごとのマスの内容を作る。
     優先順：決まった当直 ＞ ×（当直NG）＞ 翌日PM duty で宿直を外す日。
     """
     num_days = len(df_result)
+    doctor_set = set(staff_df['先生の名前'].astype(str))
     days = []
     for d in range(1, num_days + 1):
         dt = datetime.date(year, month, d)
@@ -1291,7 +1315,8 @@ def build_duty_matrix(df_result, staff_df, year, month, custom_holidays, next_mo
             if m:
                 shortage.append({'slot': s, 'count': int(m.group(1))})
         days.append({'day': d, 'weekday': WEEKDAYS_JA[dt.weekday()], 'holiday': hol, 'kind': kind, 'shortage': shortage,
-                     'ng_count': 0, 'ng_day': 0, 'ng_night': 0})   # その日にNG（翌日PM dutyで宿直を外す先生を含む）の先生の数
+                     'ng_count': 0, 'ng_day': 0, 'ng_night': 0,
+                     'ext': matrix_outside_slots(df_result.iloc[d - 1], doctor_set)})   # ext：医師条件にいない先生の当直。その日にNG（翌日PM dutyで宿直を外す先生を含む）の先生の数
 
     # 備考は「備考」で始まる列から読む（列名の書き方の違いに対応）
     note_columns = [c for c in staff_df.columns if str(c).strip().startswith("備考")]
@@ -1832,6 +1857,14 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False):
 .dmfit .dm thead th{font-size:11px}
 .dmfit .dm td.gpc small{font-size:8px}.dmfit .dm .gpa,.dmfit .dm .gdp{padding:0 4px;font-size:10px}
 .dmfit .dm .lf{display:none}.dmfit .dm .sf{display:inline}
+/* 医師条件にいない先生（応援の先生など）の行：見るだけ。回数には数えない */
+.dm tbody tr.ext:not(.ngcount):nth-child(n) td{background:#f4f6f9 !important;background-image:none !important}
+.dm tr.ext.first td{border-top:2px dashed #7b8698}
+.dm td.extnm{color:#4a5566}
+.dm .extag{display:inline-block;margin-left:4px;font-size:9.5px;font-weight:800;color:#5b6472;background:#e1e5ec;border:1px solid #b9c1cd;border-radius:999px;padding:0 5px;line-height:14px}
+.dm td.extsum{font-size:11px;color:#6a7686;font-weight:700}
+.dmfit .dm .extag{margin-left:2px;padding:0 3px;font-size:8.5px;line-height:12px}.dmfit .dm td.extnm{text-overflow:clip}
+.dm-extnote{font-size:12px;color:#5b6472;margin:-4px 0 8px}
 .dm-legend i{display:inline-block;min-width:34px;padding:1px 4px;border:1px solid #d8dde5;border-radius:3px;font-style:normal;font-weight:700;text-align:center;font-size:11px}
 </style>"""
     legend = [matrix_legend_html(alerts)]
@@ -1928,6 +1961,22 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False):
             for key, _ in MATRIX_COUNT_COLUMNS) + (min_gap_cell(row, gap_limit, year, month) if show_gap else '')
             + (group_diff_cell(row) if show_gd else '') + '</tr>')
         body.append(''.join(tr))
+    # 医師条件にいない先生（応援の先生など）：入った枠だけを見せる行（回数・NG人数・アラートには入れない）
+    ext_rows = matrix_ext_rows(days)
+    for k, (name, slots_at) in enumerate(ext_rows):
+        tr = [f'<tr class="ext{" first" if k == 0 else ""}"><td class="nm extnm" title="{html_escape(name)}（医師条件にいない先生）">'
+              f'{html_escape(name)}<span class="extag">応援</span></td>{gcol_td}' + ('<td class="pmcol"></td><td class="memo"></td>' if side else '')]
+        for i, info in enumerate(days):
+            col = f'c{info["day"]}'
+            if i in slots_at:
+                text = '/'.join(slots_at[i])
+                bg, fg = MATRIX_SHIFT_COLORS.get(slots_at[i][0], ('#eee', '#000'))
+                tr.append(f'<td class="{col}"><div class="cell" style="background:{bg};color:{fg}">'
+                          f'<span class="lf">{slot_label(text, "<br>")}</span><span class="sf">{short_slot_label(text)}</span></div></td>')
+            else:
+                tr.append(f'<td class="{col}"></td>')
+        tr.append(f'<td class="sum extsum" colspan="{n_sum}">回数には数えない</td></tr>')
+        body.append(''.join(tr))
     # 当直が決まっていない枠：枠ごとに1行、その枠の色で表示
     for k, (slot, j) in enumerate(shortage_lines(days)):
         first = ' first' if k == 0 else ''
@@ -1969,7 +2018,8 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False):
     cols = ('<colgroup><col style="width:64px">' + '<col>' * len(days) + '<col style="width:30px">' * len(MATRIX_COUNT_COLUMNS)
             + ('<col style="width:52px">' if show_gap else '') + ('<col style="width:52px">' if show_gd else '') + '</colgroup>') if fit else ''
     table = f'<div class="dm-wrap"><table class="dm">{cols}<thead>{"".join(head)}</thead><tbody>{"".join(body)}</tbody></table></div>'
-    return css + hover_css + ''.join(legend) + (f'<div class="dmfit">{table}</div>' if fit else table)
+    ext_note = f'<div class="dm-extnote">{MATRIX_EXT_NOTE}</div>' if ext_rows else ''
+    return css + hover_css + ''.join(legend) + (f'<div class="dmfit">{table}</div>' if fit else table) + ext_note
 
 
 def matrix_fit_toggle():
@@ -2453,8 +2503,39 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
                 else:
                     c.fill = fill(stripe_color('FFFFFF'))
 
-    # 当直が決まっていない枠：枠ごとに1行、その枠の色で表示
     last_row = header_row + 1 + len(rows)
+    # 医師条件にいない先生（応援の先生など）：入った枠だけを見せる行（回数の式は入れない＝回数には数えない）
+    ext_rows = matrix_ext_rows(days)
+    if ext_rows:
+        last_row += 1   # 先生の行との境目は、細いグレーの行で区切る（マスに線を付けると、ドラッグしたときに線までついて行くため）
+        for col in range(1, end_col):
+            ws.cell(row=last_row, column=col).fill = fill('#9AA4B2')
+        ws.row_dimensions[last_row].height = 4
+    for name, slots_at in ext_rows:
+        last_row += 1
+        nc = ws.cell(row=last_row, column=1, value=f"{name}（応援）")
+        nc.font = Font(bold=True, color='4A5566'); nc.alignment = Alignment(vertical='center')
+        for col in list(range(1, first_day_col)) + list(range(sum_col, end_col)):
+            c = ws.cell(row=last_row, column=col)
+            c.fill = fill('#F4F6F9'); c.border = border
+        for i, info in enumerate(days):
+            c = ws.cell(row=last_row, column=first_day_col + i)
+            c.border = border
+            if i in slots_at:
+                label = '\n'.join(slots_at[i])
+                bg, fg = MATRIX_SHIFT_COLORS.get(slots_at[i][0], ('#EEEEEE', '#000000'))
+                c.value = label
+                c.fill = fill(bg); c.font = Font(bold=True, size=xlsx_label_size(label), color=fg.lstrip('#'))
+                c.alignment = (Alignment(horizontal='center', vertical='center', wrap_text=True) if len(slots_at[i]) > 1
+                               else Alignment(horizontal='center', vertical='center', wrap_text=False, shrink_to_fit=True))
+            else:
+                c.fill = fill('#F4F6F9')
+        ws.merge_cells(start_row=last_row, start_column=sum_col, end_row=last_row, end_column=end_col - 1)
+        sc = ws.cell(row=last_row, column=sum_col, value='回数には数えない')
+        sc.font = Font(bold=True, size=9, color='6A7686'); sc.alignment = center
+        ws.row_dimensions[last_row].height = max(20, 11 * max(len(v) for v in slots_at.values()) + 6)
+
+    # 当直が決まっていない枠：枠ごとに1行、その枠の色で表示
     red = Side(style='medium', color='C0392B')
     # 表と「未決定」の行の境目は、マスの枠線ではなく、細い赤い行で区切る
     # （マスに赤線を付けると、Excelで未決定の枠をドラッグして移したときに赤線までついて行くため）
@@ -2506,6 +2587,9 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
     # （当直表のシートに置くと、横にスクロールしたときに説明が切れて見えるため）
     note = ws.cell(row=last_row + 2, column=1, value='※ 色や記号の意味は「凡例」シート')
     note.font = Font(bold=True, color='1D4E89'); note.alignment = Alignment(vertical='center')
+    if ext_rows:
+        en = ws.cell(row=last_row + 3, column=1, value='※ ' + MATRIX_EXT_NOTE)
+        en.font = Font(bold=True, color='5B6472'); en.alignment = Alignment(vertical='center')
     lgs = wb.create_sheet("凡例")
     lgs.sheet_view.showGridLines = False
     one_line = Alignment(horizontal='center', vertical='center', wrap_text=False, shrink_to_fit=True)
@@ -6989,6 +7073,7 @@ def period_build_duty_matrix(df_result, staff_df, P, custom_holidays, next_month
     """
     year, month = P.year, P.month
     num_days = len(df_result)
+    doctor_set = set(staff_df['先生の名前'].astype(str))
     days = []
     for d in range(1, num_days + 1):
         dt = P.date(d)
@@ -7001,7 +7086,8 @@ def period_build_duty_matrix(df_result, staff_df, P, custom_holidays, next_month
             if m:
                 shortage.append({'slot': s, 'count': int(m.group(1))})
         days.append({'day': d, 'weekday': WEEKDAYS_JA[dt.weekday()], 'holiday': hol, 'kind': kind, 'shortage': shortage,
-                     'ng_count': 0, 'ng_day': 0, 'ng_night': 0, 'label': P.label(d)})   # その日にNG（翌日PM dutyで宿直を外す先生を含む）の先生の数
+                     'ng_count': 0, 'ng_day': 0, 'ng_night': 0, 'label': P.label(d),
+                     'ext': matrix_outside_slots(df_result.iloc[d - 1], doctor_set)})   # その日にNG（翌日PM dutyで宿直を外す先生を含む）の先生の数
 
     # 備考は「備考」で始まる列から読む（列名の書き方の違いに対応）
     note_columns = [c for c in staff_df.columns if str(c).strip().startswith("備考")]
