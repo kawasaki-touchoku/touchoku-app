@@ -3294,10 +3294,13 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
             accumulated_bound += weight * sum(required_count(d, s) for d, s in group_keys)
         excess_bound = len(r_excess) * len(doctors)
         relax_model.Minimize(missing_score * (excess_bound + 1) + sum(r_excess))
+        # 枠ごとの上限が空欄の枠（できれば2回まで）の、3回目以上の分（2段目で減らす）
+        relax_soft_terms = soft_cap_terms(relax_model, doctors, days, daily_active_shifts, r_shifts, soft_caps)
 
         relax_solver = cp_model.CpSolver()
         relax_solver.parameters.max_time_in_seconds = 15.0
         relax_status = relax_solver.Solve(relax_model)
+        relax_solver = relax_soft_cap_pass(relax_model, relax_solver, relax_status, r_shifts, missing_score, r_excess, relax_soft_terms)
 
         if relax_status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             partial_df = build_schedule(lambda key: relax_solver.Value(r_shifts[key]),
@@ -6848,10 +6851,13 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
             accumulated_bound += weight * sum(required_count(d, s) for d, s in group_keys)
         excess_bound = len(r_excess) * len(doctors)
         relax_model.Minimize(missing_score * (excess_bound + 1) + sum(r_excess))
+        # 枠ごとの上限が空欄の枠（できれば2回まで）の、3回目以上の分（2段目で減らす）
+        relax_soft_terms = soft_cap_terms(relax_model, doctors, days, daily_active_shifts, r_shifts, soft_caps)
 
         relax_solver = cp_model.CpSolver()
         relax_solver.parameters.max_time_in_seconds = 15.0
         relax_status = relax_solver.Solve(relax_model)
+        relax_solver = relax_soft_cap_pass(relax_model, relax_solver, relax_status, r_shifts, missing_score, r_excess, relax_soft_terms)
 
         if relax_status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             partial_df = build_schedule(lambda key: relax_solver.Value(r_shifts[key]),
@@ -7393,6 +7399,31 @@ def mark_soft_slot_caps(df):
 def soft_cap_slots(row):
     """その先生の「枠ごとの上限が空欄（できれば2回まで）」の枠。"""
     return {x for x in clean_text(row.get(SLOT_CAP_SOFT_COLUMN, "")).split(",") if x in ALL_SHIFT_TYPES}
+
+
+def relax_soft_cap_pass(model, solver, status, r_shifts, missing_score, r_excess, soft_terms):
+    """
+    空き枠が残るときの計算の2段目。
+    1段目で決まった空き枠の数（と、設定より多く入れた人数）は増やさずに、
+    枠ごとの上限が空欄の枠の3回目以上を、できるだけ減らす（ほかの先生で埋まらない分だけ3回目以上が残る）。
+    うまくいかないときは、1段目の答えをそのまま使う。
+    """
+    if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE) or not soft_terms:
+        return solver
+    try:
+        if not isinstance(missing_score, (int, float)):
+            model.Add(missing_score <= int(solver.Value(missing_score)))
+        model.Add(sum(r_excess) <= sum(int(solver.Value(v)) for v in r_excess))
+        for var in r_shifts.values():
+            model.AddHint(var, solver.Value(var))
+        model.Maximize(sum(soft_terms))
+        second = cp_model.CpSolver()
+        second.parameters.max_time_in_seconds = 15.0
+        if second.Solve(model) in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            return second
+    except Exception:
+        pass
+    return solver
 
 
 def soft_cap_terms(model, doctors, days, daily_active_shifts, shifts, soft_caps):
