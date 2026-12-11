@@ -3601,6 +3601,42 @@ def probe_sidebar_html(res, stale=False):
     return ''.join(parts)
 
 
+SIDEBAR_WIDTH_JS = """<script>
+(function(){
+  const doc = window.parent.document, root = doc.documentElement;
+  function update(){
+    const sb = doc.querySelector('[data-testid="stSidebar"]');
+    let w = 0;
+    if (sb && sb.getAttribute('aria-expanded') !== 'false') { w = Math.max(0, Math.round(sb.getBoundingClientRect().right)); }
+    root.style.setProperty('--sbw', w + 'px');
+  }
+  update();
+  if (!window.parent.__sbwWatch) {
+    window.parent.__sbwWatch = true;
+    const sb = doc.querySelector('[data-testid="stSidebar"]');
+    if (sb) {
+      new window.parent.ResizeObserver(update).observe(sb);
+      new window.parent.MutationObserver(update).observe(sb, {attributes: true, attributeFilter: ['aria-expanded', 'style', 'class']});
+      sb.addEventListener('transitionend', update);
+    }
+    window.parent.addEventListener('resize', update);
+  }
+  setTimeout(update, 400); setTimeout(update, 1200);
+})();
+</script>"""
+
+
+def sidebar_width_watch():
+    """サイドバーの幅を画面に知らせる（上の保存ボタンと下の紺の帯を、サイドバーに重ならない位置に置くため）。"""
+    try:
+        import streamlit.components.v1 as components
+        with st.container(key="sbw_watch"):
+            components.html(SIDEBAR_WIDTH_JS, height=0)
+        st.markdown("<style>.st-key-sbw_watch{display:none}</style>", unsafe_allow_html=True)
+    except Exception:
+        pass
+
+
 def probe_sidebar(probe_fn, signature):
     """
     🎲 空きやすい枠の種類（画面の左のサイドバー）。スクロールしても動かないので、医師条件の表を直しながら押せる。
@@ -3628,6 +3664,7 @@ def probe_sidebar(probe_fn, signature):
             st.markdown(probe_sidebar_html(res, stale), unsafe_allow_html=True)
         else:
             st.caption("医師条件の表を直しながら、何度でも押せます。NG日は「NG日・コメントを反映する」を押したあとの内容で調べます。")
+    sidebar_width_watch()
 
 
 def generate_shift(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None):
@@ -5459,6 +5496,11 @@ WORK_SAVE_FLOAT_CSS = """
     background: transparent;
 }
 .st-key-work_save_float > div { width: auto !important; flex: 0 0 auto !important; }
+/* 左のサイドバー（🎲 空きやすい枠の種類）を開いているときは、サイドバーの右から置く（--sbw はサイドバーの幅。下の帯も同じ） */
+@media (min-width: 641px) {
+    .st-key-work_save_float { left: calc(var(--sbw, 0px) + 1rem); }
+    .st-key-create_bar { left: var(--sbw, 0px) !important; }
+}
 .st-key-work_save_float button { min-height: 2.2rem; padding: 0.2rem 0.9rem; font-weight: 700; white-space: nowrap; }
 .st-key-work_save_float p { margin: 0; white-space: nowrap; }
 .work-save-note { font-size: 0.85rem; color: #8ff0b6; font-weight: 700; }
