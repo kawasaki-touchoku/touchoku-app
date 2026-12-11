@@ -1898,7 +1898,7 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
     if pv_n:
         head.append(f'<tr class="pvband"><th class="pvx"></th>' + (f'<th class="pvx fx" colspan="{fx_span}"></th>' if side else '') +
                     f'<th class="pvn" colspan="{pv_n}" title="{pv_word}の当直が入っていないため、{prev_end_word(pv_word)}の当直からの勤務間隔を確かめていない日">◀ {pv_word}分なし</th>'
-                    (f'<th class="pvx" colspan="{len(days) - pv_n + n_sum}"></th>' if len(days) - pv_n + n_sum > 0 else '') + '</tr>')
+                    + (f'<th class="pvx" colspan="{len(days) - pv_n + n_sum}"></th>' if len(days) - pv_n + n_sum > 0 else '') + '</tr>')
     head.append(f'<tr><th class="nm">名前</th>{gcol_th}' + ('<th class="pmcol">翌日<br>PM duty</th>' if side else '') + ('<th class="memo">メモ</th>' if memo_on else ''))
     for info in days:
         miss_class = ' class="miss"' if info['shortage'] else ''
@@ -3536,6 +3536,100 @@ def probe_result_html(res, current_missing=None):
     return ''.join(parts)
 
 
+PROBE_SB_CSS = ("<style>.pbs-h{font-weight:800;color:#4b2d82;font-size:1.05rem;margin:0 0 2px}"
+                ".pbs-d{font-size:.78rem;color:#6a7686;line-height:1.6;margin-bottom:4px}"
+                ".pbs-res{background:#fff;border:2px solid #6b4fa0;border-radius:10px;padding:9px 11px;margin-top:6px}"
+                ".pbs-res.old{opacity:.55}.pbs-t{font-size:.75rem;color:#6a7686;margin-bottom:5px}"
+                ".pbs-row{display:flex;align-items:center;gap:6px;margin:4px 0;font-size:.8rem}"
+                ".pbs-pill{display:inline-block;min-width:58px;text-align:center;font-size:.72rem;font-weight:800;border-radius:4px;padding:1px 3px}"
+                ".pbs-bar{height:11px;background:#e03131;border-radius:3px}"
+                ".pbs-num{font-weight:800;margin-left:auto;white-space:nowrap}"
+                ".pbs-zero{color:#8a93a3;font-size:.74rem}"
+                ".pbs-msg{border-left:4px solid #e03131;background:#fff5f5;padding:5px 8px;margin-top:7px;font-size:.78rem;line-height:1.6}"
+                ".pbs-msg.spread{border-left-color:#c77d14;background:#fff9ef}.pbs-msg.ok{border-left-color:#2f8a5b;background:#f1faf4}"
+                ".pbs-stale{background:#fff8e1;border:1px solid #f0c36d;color:#7a5600;border-radius:8px;padding:6px 8px;font-size:.78rem;margin-top:8px;line-height:1.6}"
+                "[data-testid='stSidebarContent']{padding-bottom:90px}</style>")   # 画面の下の紺の帯に、結果が隠れないように
+
+
+def probe_sidebar_html(res, stale=False):
+    """🎲 サイドバー用の短い結果（棒と一文）。"""
+    e = html_escape
+    old = ' old' if stale else ''
+    when = f"{res.get('at', '')} に調べた結果（{'前の条件・' if stale else ''}{res.get('asked', PROBE_RUNS)}回）"
+    if res.get('timeout'):
+        return (f"<div class='pbs-res{old}'><div class='pbs-t'>{e(when)}</div>"
+                "<div class='pbs-zero'>時間内に計算が終わらず、調べられませんでした。もう一度押すと調べられることがあります。</div></div>")
+    if res.get('error'):
+        return (f"<div class='pbs-res{old}'><div class='pbs-t'>{e(when)}</div>"
+                "<div class='pbs-zero'>調べられませんでした（医師条件か確定当直に、入力エラーがあります）。</div></div>")
+    n, slots = res['runs'], res['slots']
+    total = sum(avg for avg, _ in slots.values())
+    parts = [f"<div class='pbs-res{old}'><div class='pbs-t'>{e(when)}</div>"]
+    if total == 0:
+        parts.append(f"<div class='pbs-msg ok'>🟢 優先順位を同じにすると、<b>{n}回とも全部の枠が埋まりました</b>。"
+                     "今の条件なら、全部埋まる当直案が作れそうです。</div></div>")
+        return ''.join(parts)
+    used = sorted([s for s in ALL_SHIFT_TYPES if slots[s][0] > 0], key=lambda s: -slots[s][0])
+    top = slots[used[0]][0]
+    for s in used:
+        bg, fg = MATRIX_SHIFT_COLORS.get(s, ('#eee', '#000'))
+        avg = slots[s][0]
+        parts.append(f"<div class='pbs-row'><span class='pbs-pill' style='background:{bg};color:{fg}'>{e(s)}</span>"
+                     f"<div class='pbs-bar' style='width:{max(4, round(110 * avg / top))}px'></div>"
+                     f"<span class='pbs-num'>{f'{avg:.1f}'.rstrip('0').rstrip('.')}枠</span></div>")
+    zero = [s for s in ALL_SHIFT_TYPES if slots[s][0] == 0]
+    if zero:
+        parts.append(f"<div class='pbs-zero'>{e('・'.join(zero))} は 0枠</div>")
+    share = top / total
+    first = used[0]
+    if share >= PROBE_FOCUS_SHARE:
+        kind_cap = '宿直上限' if first in NIGHT_SHIFTS else '日直上限'
+        parts.append(f"<div class='pbs-msg'>🔴 <b>{e(first)}が空きやすい</b>（空き枠の{round(share * 100)}%）。"
+                     f"「{e(SLOT_SHORT_LABELS.get(first, first))}上限」「{kind_cap}」を上げる、グループの×を見直す、などが効きそうです。</div>")
+    else:
+        parts.append(f"<div class='pbs-msg spread'>🟠 <b>特定の種類には集まっていません</b>（いちばん多い{e(first)}でも{round(share * 100)}%）。"
+                     "全体の人数が足りていません。「月上限」「休日上限」を上げる、などが効きそうです。</div>")
+    totals = res.get('totals') or []
+    if totals:
+        lo, hi = min(totals), max(totals)
+        note = f"空き枠の合計：{n}回とも {lo}枠" if lo == hi else f"空き枠の合計：{lo}〜{hi}枠"
+        dropped = res.get('asked', n) - n
+        if dropped > 0:
+            note += f"（{dropped}回は時間内に計算が終わらず、集計に入れていません）"
+        parts.append(f"<div class='pbs-t' style='margin:6px 0 0'>{e(note)}</div>")
+    parts.append("</div>")
+    return ''.join(parts)
+
+
+def probe_sidebar(probe_fn, signature):
+    """
+    🎲 空きやすい枠の種類（画面の左のサイドバー）。スクロールしても動かないので、医師条件の表を直しながら押せる。
+    probe_fn(runs)：今の条件で調べる。signature：今の条件（調べたあとに変わったら「結果が古い」と出す）。
+    """
+    with st.sidebar:
+        st.markdown(PROBE_SB_CSS + "<div class='pbs-h'>🎲 空きやすい枠の種類</div>"
+                    "<div class='pbs-d'>今の医師条件で、優先順位を同じにしてランダムに作り、どの種類の枠が空きやすいかを数えます。当直案は変わりません。</div>",
+                    unsafe_allow_html=True)
+        runs = st.radio("作る回数", [3, 5], format_func=lambda k: "3回（約45秒）" if k == 3 else "5回（約1〜2分）", key="probe_runs")
+        if st.button("🎲 今の条件で調べる", key="probe_sb_btn", type="primary", use_container_width=True):
+            with st.spinner(f"優先順位を同じにして、{runs}回作っています…"):
+                res = probe_fn(runs)
+            from zoneinfo import ZoneInfo
+            res = dict(res or {'error': True}, at=datetime.datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%H:%M"),
+                       sig=hashlib.md5(repr(signature).encode("utf-8")).hexdigest())
+            res.setdefault('asked', runs)
+            st.session_state['shortage_probe'] = res
+        res = st.session_state.get('shortage_probe')
+        if res:
+            stale = res.get('sig') != hashlib.md5(repr(signature).encode("utf-8")).hexdigest()
+            if stale:
+                st.markdown("<div class='pbs-stale'>✏️ 調べたあとに医師条件を変えました。「🎲 今の条件で調べる」をもう一度押すと、新しい条件で調べます。</div>",
+                            unsafe_allow_html=True)
+            st.markdown(probe_sidebar_html(res, stale), unsafe_allow_html=True)
+        else:
+            st.caption("医師条件の表を直しながら、何度でも押せます。NG日は「NG日・コメントを反映する」を押したあとの内容で調べます。")
+
+
 def generate_shift(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None):
     staff_df, errors = validate_staff_inputs(staff_df, target_year, target_month)
     fixed_df, fixed_errors = validate_fixed_inputs(fixed_df, staff_df.get('先生の名前', pd.Series(dtype=str)).tolist(), target_year, target_month, custom_holidays)
@@ -3564,7 +3658,7 @@ def show_input_errors(messages):
     st.dataframe(pd.DataFrame({"修正が必要な項目": messages}), hide_index=True, use_container_width=True)
 
 
-def show_schedule_notice(result, messages, alerts=None, group_notes=None, gap_notes=None, prev_note=None, probe=None):
+def show_schedule_notice(result, messages, alerts=None, group_notes=None, gap_notes=None, prev_note=None):
     messages = list(dict.fromkeys(str(m).strip() for m in messages if str(m).strip()))
     shortage_rows = []
     if result is not None:
@@ -3578,14 +3672,7 @@ def show_schedule_notice(result, messages, alerts=None, group_notes=None, gap_no
         st.error("当直案を作成できませんでした。")
     elif shortage_rows:
         st.warning(f"不足が残っています：未決定の枠が{sum(shortage_rows)}枠あります（医師別の当直一覧のいちばん下、赤線の下で確認できます）")
-        if probe is not None:   # 🎲 空きやすい枠の種類を調べる（押したときだけ計算する）
-            if st.button(f"🎲 空きやすい枠の種類を調べる（{PROBE_RUNS}回作成・約1〜2分）", key="shortage_probe_btn"):
-                with st.spinner(f"優先順位を同じにして、{PROBE_RUNS}回作っています…（約1〜2分）"):
-                    st.session_state['shortage_probe'] = probe()
-            if st.session_state.get('shortage_probe'):
-                st.markdown(probe_result_html(st.session_state['shortage_probe'], sum(shortage_rows)), unsafe_allow_html=True)
-            else:
-                st.caption(f"優先順位を全部同じにして、ランダムに{PROBE_RUNS}回作り、どの種類の枠が空きやすいかを数えます。今の当直案はそのまま残ります。")
+        st.caption("🎲 どの種類の枠が空きやすいかは、画面の左のサイドバーの「空きやすい枠の種類」で調べられます。")
     else:
         st.success("必要人数を満たす当直案ができました。")
 
@@ -10575,8 +10662,14 @@ if fixed_input_errors:
     st.stop()
 current_signature = (input_signature(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority), tuple(sorted(locked_days)),
                      json.dumps(annual_balance, ensure_ascii=False, sort_keys=True))
+# 🎲 空きやすい枠の種類（左のサイドバー）：医師条件の表を直しながら押せる。
+# 今の条件で作った当直案があれば、そこから計算を始める（条件を変えたあとなら、使わない）
+probe_sidebar(lambda runs: probe_shortage_slots(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df,
+                                                next_month_special_holiday, locked_days, annual_balance, runs=runs,
+                                                current=st.session_state.get('generated_df') if st.session_state.get('generated_signature') == current_signature else None),
+              current_signature)
 if 'generated_df' in st.session_state and st.session_state.get('generated_signature') != current_signature:
-    for key in ['generated_df', 'past_worked_dates', 'future_worked_dates', 'generated_warnings', 'shortage_probe', 'generated_signature', 'generated_year', 'generated_month']:
+    for key in ['generated_df', 'past_worked_dates', 'future_worked_dates', 'generated_warnings', 'generated_signature', 'generated_year', 'generated_month']:
         st.session_state.pop(key, None)
     st.session_state['result_needs_refresh'] = True
     st.session_state.pop("create_bar_summary", None)
@@ -10603,7 +10696,6 @@ if len(staff_df) > 0:
                     st.session_state['generated_year'] = year
                     st.session_state['generated_month'] = month
                     st.session_state['generated_warnings'] = error_reasons
-                    st.session_state.pop('shortage_probe', None)   # 🎲 前に調べた結果は消す
                     st.session_state['generated_at'] = remote_now()   # 掲示用Excelの作成日時（年間集計で、あとから作ったほうを使うため）
                     st.session_state['result_needs_refresh'] = False
                 if df_result is not None and not df_result.empty:
@@ -10690,10 +10782,7 @@ if len(staff_df) > 0:
         _gapnotes = annotate_min_gap(matrix_rows, year, month, st.session_state.get('past_worked_dates') or {}, alert_limits.get('min_gap', 0))   # 当直の最小間隔
         # 計算結果のまとめ（不足・注意事項・当直回数のアラート）は、作成ボタンの下の1か所にまとめて出す
         with result_notice_container:
-            show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts, _gnotes, _gapnotes, _pvnote,
-                                 probe=lambda: probe_shortage_slots(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df,
-                                                                    next_month_special_holiday, locked_days, annual_balance,
-                                                                    current=st.session_state.get('generated_df')))
+            show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts, _gnotes, _gapnotes, _pvnote)
         _fit = matrix_fit_toggle()   # ⤢ 画面の幅に合わせる
         st.markdown(duty_matrix_html(matrix_days, matrix_rows, year, month, alert_limits, fit=_fit), unsafe_allow_html=True)
         try:

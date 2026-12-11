@@ -163,8 +163,8 @@ def generate_shift(target_year, target_month, staff_df, custom_holidays, multi_s
     return period_generate_shift(P, staff_df, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance)
 
 
-def probe_shortage_slots(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, locked_days=(), annual_balance=None, current=None):
-    return period_probe_shortage_slots(P, staff_df, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, locked_days, annual_balance, current=current)
+def probe_shortage_slots(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, locked_days=(), annual_balance=None, runs=PROBE_RUNS, current=None):
+    return period_probe_shortage_slots(P, staff_df, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, locked_days, annual_balance, runs=runs, current=current)
 
 
 def build_duty_matrix(df_result, staff_df, year, month, custom_holidays, next_month_special_holiday=False, comments=None, gap_blocked=None):
@@ -1709,8 +1709,14 @@ if fixed_input_errors:
     st.stop()
 current_signature = (input_signature(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority), tuple(sorted(locked_days)),
                      json.dumps(annual_balance, ensure_ascii=False, sort_keys=True))
+# 🎲 空きやすい枠の種類（左のサイドバー）：医師条件の表を直しながら押せる。
+# 今の条件で作った当直案があれば、そこから計算を始める（条件を変えたあとなら、使わない）
+probe_sidebar(lambda runs: probe_shortage_slots(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df,
+                                                next_month_special_holiday, locked_days, annual_balance, runs=runs,
+                                                current=st.session_state.get('generated_df') if st.session_state.get('generated_signature') == current_signature else None),
+              current_signature)
 if 'generated_df' in st.session_state and st.session_state.get('generated_signature') != current_signature:
-    for key in ['generated_df', 'past_worked_dates', 'future_worked_dates', 'generated_warnings', 'shortage_probe', 'generated_signature', 'generated_year', 'generated_month']:
+    for key in ['generated_df', 'past_worked_dates', 'future_worked_dates', 'generated_warnings', 'generated_signature', 'generated_year', 'generated_month']:
         st.session_state.pop(key, None)
     st.session_state['result_needs_refresh'] = True
     st.session_state.pop("create_bar_summary", None)
@@ -1737,7 +1743,6 @@ if len(staff_df) > 0:
                     st.session_state['generated_year'] = year
                     st.session_state['generated_month'] = month
                     st.session_state['generated_warnings'] = error_reasons
-                    st.session_state.pop('shortage_probe', None)   # 🎲 前に調べた結果は消す
                     st.session_state['generated_at'] = remote_now()   # 掲示用Excelの作成日時（年間集計で、あとから作ったほうを使うため）
                     st.session_state['result_needs_refresh'] = False
                 if df_result is not None and not df_result.empty:
@@ -1823,10 +1828,7 @@ if len(staff_df) > 0:
         _gapnotes = annotate_min_gap(matrix_rows, year, month, st.session_state.get('past_worked_dates') or {}, alert_limits.get('min_gap', 0))   # 当直の最小間隔
         # 計算結果のまとめ（不足・注意事項・当直回数のアラート）は、作成ボタンの下の1か所にまとめて出す
         with result_notice_container:
-            show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts, _gnotes, _gapnotes, _pvnote,
-                                 probe=lambda: probe_shortage_slots(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df,
-                                                                    next_month_special_holiday, locked_days, annual_balance,
-                                                                    current=st.session_state.get('generated_df')))
+            show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts, _gnotes, _gapnotes, _pvnote)
         _fit = matrix_fit_toggle()   # ⤢ 画面の幅に合わせる
         st.markdown(duty_matrix_html(matrix_days, matrix_rows, year, month, alert_limits, fit=_fit), unsafe_allow_html=True)
         try:
