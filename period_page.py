@@ -1277,6 +1277,7 @@ with staff_box_cap:
         st.error("🚨 " + "、".join(f"{r[0]}が{r[1] - r[2]}枠" for r in cap_short) + "足りません。"
                  + "該当する先生の" + "・".join(dict.fromkeys(f"「{staff_column_specs().get(r[3], (r[3],))[0]}」" for r in cap_short))
                  + "を増やすか、担当できる先生を追加してください（「月上限」が小さいと、上限を増やしても回数は増えません）。")
+    probe_slot = st.container()   # 🎲 実際に作って確かめる（中身は、全部の条件を読み終えたあとで入れる）
 with staff_box_ng:
     step_header(2, "NG日を入れる", "先生を選んで、カレンダーでNG日を指定します。専用URLで集めたNG日の取り込みもここで行います", anchor="sec-ng")
     st.info("先生を選んでカレンダーの「日直」「宿直」のボタンを押してNGにし、最後に「NG日・コメントを反映する」を押してください。"
@@ -1709,12 +1710,13 @@ if fixed_input_errors:
     st.stop()
 current_signature = (input_signature(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority), tuple(sorted(locked_days)),
                      json.dumps(annual_balance, ensure_ascii=False, sort_keys=True))
-# 🎲 空きやすい枠の種類（左のサイドバー）：医師条件の表を直しながら押せる。
+# 🎲 実際に作って確かめる（「④ 当直の枠は足りそう？」の見通しのすぐ下）：医師条件の表を直しながら押せる。
 # 今の条件で作った当直案があれば、そこから計算を始める（条件を変えたあとなら、使わない）
-probe_sidebar(lambda runs: probe_shortage_slots(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df,
-                                                next_month_special_holiday, locked_days, annual_balance, runs=runs,
-                                                current=st.session_state.get('generated_df') if st.session_state.get('generated_signature') == current_signature else None),
-              current_signature)
+with probe_slot:
+    probe_panel(lambda runs: probe_shortage_slots(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df,
+                                                  next_month_special_holiday, locked_days, annual_balance, runs=runs,
+                                                  current=st.session_state.get('generated_df') if st.session_state.get('generated_signature') == current_signature else None),
+                current_signature)
 if 'generated_df' in st.session_state and st.session_state.get('generated_signature') != current_signature:
     for key in ['generated_df', 'past_worked_dates', 'future_worked_dates', 'generated_warnings', 'generated_signature', 'generated_year', 'generated_month']:
         st.session_state.pop(key, None)
