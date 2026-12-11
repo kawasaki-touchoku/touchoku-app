@@ -3305,6 +3305,20 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
         if relax_status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             partial_df = build_schedule(lambda key: relax_solver.Value(r_shifts[key]),
                                         lambda key: relax_solver.Value(dummies[key]))
+            try:   # 🔍 埋まらない枠を埋めるヒント（うまくいかなくても、当直案はそのまま出す）
+                assigned = {}
+                for (hd, hdoc, hs), var in r_shifts.items():
+                    if relax_solver.Value(var):
+                        assigned.setdefault(hdoc, {}).setdefault(hd, []).append(hs)
+                hint_missing = [(hd, hs) for (hd, hs), var in dummies.items() if relax_solver.Value(var) > 0]
+                partial_df.attrs['shortage_hints'] = find_shortage_hints(sorted(hint_missing, key=lambda k: (k[0], ALL_SHIFT_TYPES.index(k[1]))), assigned, dict(
+                    doctors=doctors, date_of=lambda hd: datetime.date(target_year, target_month, hd), is_holiday=is_holiday, ng=ng_days_dict,
+                    abs_days=absolute_req_days, abs_spec=absolute_req_specific, pm_block=lambda doc, hd: pm_duty_restricted(datetime.date(target_year, target_month, hd), hard_weekdays[doc], target_year, target_month, custom_holidays, next_month_special_holiday),
+                    type_cap=lambda doc, hs: None if hs in soft_caps[doc] else max_shifts_per_type[doc][hs],
+                    group_caps=group_caps, total_cap=total_cap, hol_cap=lambda doc: max_hol_shifts_per_doc[doc],
+                    night_gap=min_intervals, day_gap=day_intervals, past=past_worked_dates, future=future_worked_dates))
+            except Exception:
+                pass
             bottlenecks = []
             missing_by_shift = {s: 0 for s in ALL_SHIFT_TYPES}
             for d in days:
@@ -3365,7 +3379,166 @@ def show_input_errors(messages):
     st.dataframe(pd.DataFrame({"修正が必要な項目": messages}), hide_index=True, use_container_width=True)
 
 
-def show_schedule_notice(result, messages, alerts=None, group_notes=None, gap_notes=None, prev_note=None):
+# ==========================================
+# 埋まらない枠を埋めるヒント（案A）
+# 空き枠ごとに、今の当直案のまま「条件を1つだけ変えれば、ほかの当直を動かさずに入れる先生」を探す。
+# NG日・同じ日の当直・上限0回（グループの×など）は、変える候補にしない。
+# ==========================================
+def find_shortage_hints(missing, assigned, ctx):
+    """
+    missing：[(日, 枠)]（空き枠）　assigned：{先生: {日: [枠, ...]}}（今の当直案）
+    ctx：先生の条件（計算と同じもの）。返すのは、枠ごとの「入れる先生と変える条件」と、入れない先生の内訳。
+    """
+    blocked_by_ng = {"全NG": ALL_SHIFT_TYPES, "日NG": DAY_SHIFTS, "宿NG": NIGHT_SHIFTS}
+    date_of = ctx['date_of']
+    out = []
+    for d, s in missing:
+        dt = date_of(d)
+        kind = 'night' if s in NIGHT_SHIFTS else 'day'
+        cands, rest = [], {}
+        for doc in ctx['doctors']:
+            mine = assigned.get(doc, {})
+            abs_days, abs_spec = ctx['abs_days'][doc], ctx['abs_spec'][doc]
+            fixed_dates = set(abs_days) | {fd for fd, _ in abs_spec}
+            items = [(d2, s2) for d2, ss in mine.items() for s2 in ss]
+
+            def forced(slots):
+                return sum(1 for d2, s2 in items if s2 in slots and ((d2, s2) in abs_spec or d2 in abs_days))
+
+            if d in mine:
+                rest['同じ日に別の当直'] = rest.get('同じ日に別の当直', 0) + 1
+                continue
+            if s in blocked_by_ng.get(ctx['ng'][doc].get(d), []):
+                rest['NG日'] = rest.get('NG日', 0) + 1
+                continue
+            cap = ctx['type_cap'](doc, s)
+            if cap is not None and max(cap, forced([s])) == 0:
+                rest['この枠に入らない設定（上限0回・グループの×）'] = rest.get('この枠に入らない設定（上限0回・グループの×）', 0) + 1
+                continue
+            changes = []   # (変える条件の名前, 今の値, 変えた値, 入れない理由)
+            if kind == 'night' and d not in fixed_dates and ctx['pm_block'](doc, d):
+                wd = WEEKDAYS_JA[(dt + datetime.timedelta(days=1)).weekday()]
+                changes.append((f'翌日PM duty（{wd}曜）', None, None, f'翌日（{wd}曜）がPM dutyのため宿直に入れない'))
+            if cap is not None:
+                n = sum(1 for _, s2 in items if s2 == s)
+                eff = max(cap, forced([s]))
+                if n >= eff:
+                    label = f'{SLOT_SHORT_LABELS.get(s, s)}上限'
+                    changes.append((label, eff, n + 1, f'{label}（{eff}回）に達している'))
+            for col, slots in GROUP_CAP_COLUMNS.items():
+                gcap = ctx['group_caps'][doc].get(col)
+                if gcap is None or s not in slots:
+                    continue
+                n = sum(1 for _, s2 in items if s2 in slots)
+                eff = max(gcap, forced(slots))
+                if n >= eff:
+                    changes.append((col, eff, n + 1, f'{col}（{eff}回）に達している'))
+            tcap = ctx['total_cap'](doc)
+            if len(items) >= tcap:
+                changes.append(('月上限', tcap, len(items) + 1, f'月上限（{tcap}回）に達している'))
+            if ctx['is_holiday'](d):
+                n = sum(1 for d2, _ in items if ctx['is_holiday'](d2))
+                abs_hol = sum(1 for fd in abs_days if ctx['is_holiday'](fd)) + sum(1 for fd, _ in abs_spec if ctx['is_holiday'](fd))
+                eff = max(ctx['hol_cap'](doc), abs_hol)
+                if n >= eff:
+                    changes.append(('休日上限', eff, n + 1, f'休日上限（{eff}回）に達している'))
+            # 勤務間隔（今月・期間中の当直と、前後の月の確定当直）
+            ng_, dg_ = ctx['night_gap'][doc], ctx['day_gap'].get(doc, ctx['night_gap'][doc])
+            near = {}   # 'night'（宿⇔宿）/'day'（宿⇔日・日⇔日）→ (いちばん近い日数, 相手の日付, 相手の種類)
+            others = [(date_of(d2), 'night' if s2 in NIGHT_SHIFTS else 'day') for d2, s2 in items]
+            others += worked_items(ctx['past'].get(doc, [])) + worked_items(ctx['future'].get(doc, []))
+            for odt, okind in others:
+                diff = abs((dt - odt).days)
+                if diff == 0 or diff > gap_needed(kind, okind, ng_, dg_):
+                    continue
+                key = 'night' if (kind == 'night' and okind == 'night') else 'day'
+                if key not in near or diff < near[key][0]:
+                    near[key] = (diff, odt, okind)
+            for key, (diff, odt, okind) in near.items():
+                label = '宿⇔宿 間隔下限' if key == 'night' else '宿⇔日・日⇔日 間隔下限'
+                now = ng_ if key == 'night' else dg_
+                word = '宿直' if okind == 'night' else '日直'
+                changes.append((label, now, diff - 1,
+                                f'{odt.month}/{odt.day}の{word}と{diff}日しかあいていない（{label} {now}日）'))
+            if len(changes) == 1:
+                cands.append((doc, changes[0]))
+            elif not changes:
+                cands.append((doc, None))   # 条件はそろっている（計算の時間内に見つからなかった）
+            else:
+                rest['2つ以上の条件にかかる'] = rest.get('2つ以上の条件にかかる', 0) + 1
+        out.append({'d': d, 'slot': s, 'label': f'{dt.month}/{dt.day}({WEEKDAYS_JA[dt.weekday()]})', 'cands': cands, 'rest': rest})
+    return out
+
+
+def shortage_hint_change_text(change):
+    """変える条件を、表に出す文にする（例：月上限 5 → 6）。"""
+    name, now, new, _ = change
+    if now is None:
+        return f'{name}を外す'
+    return f'{name} {now} → {new}'
+
+
+def shortage_hints_html(hints):
+    """埋まらない枠を埋めるヒントの欄（HTML）。"""
+    if not hints:
+        return ''
+    e = html_escape
+    table = {}   # (先生, 変える条件) → 埋められる枠
+    for h in hints:
+        for doc, ch in h['cands']:
+            key = (doc, shortage_hint_change_text(ch) if ch else '（条件はそろっています）')
+            table.setdefault(key, []).append(f"{h['label'].split('(')[0]} {h['slot']}")
+    rows = sorted(table.items(), key=lambda kv: -len(kv[1]))
+    css = ("<style>.sh-box{border:2px solid #1d4e89;border-radius:10px;padding:12px 16px;background:#f5f9ff;margin:8px 0 12px}"
+           ".sh-box h4{margin:0 0 4px;font-size:1.05rem;color:#1d4e89;padding:0}"
+           ".sh-sub{color:#5b6472;font-size:.8rem;margin-bottom:10px;line-height:1.6}"
+           ".sh-box table{border-collapse:collapse;width:100%;background:#fff;margin-bottom:10px;font-size:.9rem}"
+           ".sh-box th,.sh-box td{border:1px solid #c9d4e3;padding:5px 8px;text-align:left;vertical-align:top}"
+           ".sh-box th{background:#e6eef9;font-size:.8rem}"
+           ".sh-chg{font-weight:800;color:#1d4e89}"
+           ".sh-slot{background:#fff;border:1px solid #c9d4e3;border-radius:8px;padding:7px 12px;margin-bottom:7px;font-size:.88rem}"
+           ".sh-slot ul{margin:3px 0 2px 0;padding-left:20px}.sh-slot li{margin:1px 0}"
+           ".sh-pill{display:inline-block;font-size:.72rem;font-weight:800;border-radius:4px;padding:0 6px;margin-left:6px}"
+           ".sh-why{color:#9a3412;font-weight:700}.sh-to{color:#1d4e89;font-weight:700}"
+           ".sh-rest{color:#6a7686;font-size:.78rem}.sh-none{color:#6a7686}"
+           ".sh-box summary{font-weight:700;color:#31333f;cursor:pointer;margin:6px 0;border-top:1px solid #c9d4e3;padding-top:8px}</style>")
+    parts = [css, "<div class='sh-box'><h4>🔍 埋まらない枠を埋めるヒント</h4>",
+             "<div class='sh-sub'>今の当直案のまま、<b>先生の条件を1つだけ変えれば入れる先生</b>を探しました（ほかの当直は動かしません）。"
+             "NG日は変える候補にしていません。条件を変えたら、もう一度「当直案を作成」を押してください。</div>"]
+    if rows:
+        parts.append("<table><tr><th style='width:44%'>変える条件</th><th>埋められる枠</th></tr>")
+        for (doc, text), slots in rows:
+            more = '（どれか1つ）' if len(slots) > 1 else ''
+            parts.append(f"<tr><td><span class='sh-chg'>{e(doc)}</span>：{e(text)}</td><td>{e('、'.join(slots))}{more}</td></tr>")
+        parts.append("</table>")
+    else:
+        parts.append("<div class='sh-none' style='margin-bottom:8px'>1つの条件を変えるだけで入れる先生はいません。"
+                     "NG日の多い日や、2つ以上の条件にかかる先生が多い日です。下のくわしい内容で、入れない理由の内訳を確認してください。</div>")
+    parts.append(f"<details{' open' if len(hints) <= 5 else ''}><summary>枠ごとのくわしい内容（{len(hints)}枠）</summary>")
+    for h in hints:
+        bg, fg = MATRIX_SHIFT_COLORS.get(h['slot'], ('#eee', '#000'))
+        parts.append(f"<div class='sh-slot'><b>{e(h['label'])}</b><span class='sh-pill' style='background:{bg};color:{fg}'>{e(h['slot'])}</span>")
+        if h['cands']:
+            parts.append("<ul>")
+            for doc, ch in h['cands']:
+                if ch is None:
+                    parts.append(f"<li>{e(doc)}：<span class='sh-to'>条件はそろっています（もう一度作成すると入る可能性があります）</span></li>")
+                    continue
+                name, now, new, why = ch
+                to = f'{name}を外すと入れます' if now is None else f'{name}を{new}にすると入れます'
+                parts.append(f"<li>{e(doc)}：<span class='sh-why'>{e(why)}</span> → <span class='sh-to'>{e(to)}</span></li>")
+            parts.append("</ul>")
+        else:
+            parts.append("<div class='sh-none'>1つの条件を変えるだけで入れる先生はいません。</div>")
+        if h['rest']:
+            rest = '／'.join(f'{k} {v}人' for k, v in sorted(h['rest'].items(), key=lambda kv: -kv[1]))
+            parts.append(f"<div class='sh-rest'>ほかの先生：{e(rest)}</div>")
+        parts.append("</div>")
+    parts.append("</details></div>")
+    return ''.join(parts)
+
+
+def show_schedule_notice(result, messages, alerts=None, group_notes=None, gap_notes=None, prev_note=None, hints=None):
     messages = list(dict.fromkeys(str(m).strip() for m in messages if str(m).strip()))
     shortage_rows = []
     if result is not None:
@@ -3379,6 +3552,8 @@ def show_schedule_notice(result, messages, alerts=None, group_notes=None, gap_no
         st.error("当直案を作成できませんでした。")
     elif shortage_rows:
         st.warning(f"不足が残っています：未決定の枠が{sum(shortage_rows)}枠あります（医師別の当直一覧のいちばん下、赤線の下で確認できます）")
+        if hints:
+            st.markdown(shortage_hints_html(hints), unsafe_allow_html=True)   # 🔍 埋まらない枠を埋めるヒント
     else:
         st.success("必要人数を満たす当直案ができました。")
 
@@ -6862,6 +7037,20 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
         if relax_status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             partial_df = build_schedule(lambda key: relax_solver.Value(r_shifts[key]),
                                         lambda key: relax_solver.Value(dummies[key]))
+            try:   # 🔍 埋まらない枠を埋めるヒント（うまくいかなくても、当直案はそのまま出す）
+                assigned = {}
+                for (hd, hdoc, hs), var in r_shifts.items():
+                    if relax_solver.Value(var):
+                        assigned.setdefault(hdoc, {}).setdefault(hd, []).append(hs)
+                hint_missing = [(hd, hs) for (hd, hs), var in dummies.items() if relax_solver.Value(var) > 0]
+                partial_df.attrs['shortage_hints'] = find_shortage_hints(sorted(hint_missing, key=lambda k: (k[0], ALL_SHIFT_TYPES.index(k[1]))), assigned, dict(
+                    doctors=doctors, date_of=P.date, is_holiday=is_holiday, ng=ng_days_dict,
+                    abs_days=absolute_req_days, abs_spec=absolute_req_specific, pm_block=lambda doc, hd: period_pm_restricted(P, hd, hard_weekdays[doc], custom_holidays, next_month_special_holiday),
+                    type_cap=lambda doc, hs: None if hs in soft_caps[doc] else max_shifts_per_type[doc][hs],
+                    group_caps=group_caps, total_cap=total_cap, hol_cap=lambda doc: max_hol_shifts_per_doc[doc],
+                    night_gap=min_intervals, day_gap=day_intervals, past=past_worked_dates, future=future_worked_dates))
+            except Exception:
+                pass
             bottlenecks = []
             missing_by_shift = {s: 0 for s in ALL_SHIFT_TYPES}
             for d in days:
@@ -10307,7 +10496,7 @@ if fixed_input_errors:
 current_signature = (input_signature(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority), tuple(sorted(locked_days)),
                      json.dumps(annual_balance, ensure_ascii=False, sort_keys=True))
 if 'generated_df' in st.session_state and st.session_state.get('generated_signature') != current_signature:
-    for key in ['generated_df', 'past_worked_dates', 'future_worked_dates', 'generated_warnings', 'generated_signature', 'generated_year', 'generated_month']:
+    for key in ['generated_df', 'past_worked_dates', 'future_worked_dates', 'generated_warnings', 'generated_hints', 'generated_signature', 'generated_year', 'generated_month']:
         st.session_state.pop(key, None)
     st.session_state['result_needs_refresh'] = True
     st.session_state.pop("create_bar_summary", None)
@@ -10334,6 +10523,7 @@ if len(staff_df) > 0:
                     st.session_state['generated_year'] = year
                     st.session_state['generated_month'] = month
                     st.session_state['generated_warnings'] = error_reasons
+                    st.session_state['generated_hints'] = df_result.attrs.get('shortage_hints')   # 🔍 埋まらない枠を埋めるヒント
                     st.session_state['generated_at'] = remote_now()   # 掲示用Excelの作成日時（年間集計で、あとから作ったほうを使うため）
                     st.session_state['result_needs_refresh'] = False
                 if df_result is not None and not df_result.empty:
@@ -10420,7 +10610,8 @@ if len(staff_df) > 0:
         _gapnotes = annotate_min_gap(matrix_rows, year, month, st.session_state.get('past_worked_dates') or {}, alert_limits.get('min_gap', 0))   # 当直の最小間隔
         # 計算結果のまとめ（不足・注意事項・当直回数のアラート）は、作成ボタンの下の1か所にまとめて出す
         with result_notice_container:
-            show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts, _gnotes, _gapnotes, _pvnote)
+            show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts, _gnotes, _gapnotes, _pvnote,
+                                 hints=st.session_state.get('generated_hints'))
         _fit = matrix_fit_toggle()   # ⤢ 画面の幅に合わせる
         st.markdown(duty_matrix_html(matrix_days, matrix_rows, year, month, alert_limits, fit=_fit), unsafe_allow_html=True)
         try:
