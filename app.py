@@ -1767,7 +1767,8 @@ def group_diff_setting_ui():
                     unsafe_allow_html=True)
 
 
-def duty_matrix_html(days, rows, year, month, alerts=None, fit=False):
+def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=False):
+    # ng_only：NG日だけを見せる表（閲覧用の画面）。回数の列・メモの列を作らない
     def head_color(info):
         return MATRIX_HOLIDAY_HEAD if info['kind'] == 'holiday' else (MATRIX_SATURDAY_HEAD if info['kind'] == 'saturday' else '#243247')
 
@@ -1879,6 +1880,8 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False):
 
     has_group = any(row.get('group') for row in rows)   # グループの設定がある先生がいれば、名前の右に「グループ」の列を出す
     side = not fit   # 「画面の幅に合わせる」ときは、グループ・翌日PM duty・メモの列を作らない
+    memo_on = side and not ng_only   # メモの列（NG日だけの表では作らない）
+    fx_span = (3 if has_group else 2) - (0 if memo_on else 1)   # 名前の右の列（グループ・翌日PM duty・メモ）の数
     gcol_th = '<th class="gp">グループ</th>' if has_group and side else ''
     gcol_td = '<td class="gp"></td>' if has_group and side else ''
     gcolors = group_row_colors(rows) if has_group else {}
@@ -1886,19 +1889,22 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False):
     show_gap = any(row.get('gap_done') for row in rows)   # 右端に「最小間隔」の列を出す（間隔を計算した一覧だけ）
     gap_limit = (MATRIX_COUNT_ALERTS if alerts is None else alerts).get('min_gap') or 0
     n_sum = len(MATRIX_COUNT_COLUMNS) + (1 if show_gd else 0) + (1 if show_gap else 0)
+    if ng_only:
+        show_gd = show_gap = False
+        n_sum = 0
     pv_n = sum(1 for info in days if info.get('prev_missing'))   # 前月の当直がないまま作った：月の初めの日数
     pv_word = "前月" if st.session_state.get("fixed_prev_word", "前月") == "前月" else "期間前"   # 帯・見出しに入る短い言い方
     head = []
     if pv_n:
-        head.append(f'<tr class="pvband"><th class="pvx"></th>' + (f'<th class="pvx fx" colspan="{3 if has_group else 2}"></th>' if side else '') +
+        head.append(f'<tr class="pvband"><th class="pvx"></th>' + (f'<th class="pvx fx" colspan="{fx_span}"></th>' if side else '') +
                     f'<th class="pvn" colspan="{pv_n}" title="{pv_word}の当直が入っていないため、{prev_end_word(pv_word)}の当直からの勤務間隔を確かめていない日">◀ {pv_word}分なし</th>'
-                    f'<th class="pvx" colspan="{len(days) - pv_n + n_sum}"></th></tr>')
-    head.append(f'<tr><th class="nm">名前</th>{gcol_th}' + ('<th class="pmcol">翌日<br>PM duty</th><th class="memo">メモ</th>' if side else ''))
+                    (f'<th class="pvx" colspan="{len(days) - pv_n + n_sum}"></th>' if len(days) - pv_n + n_sum > 0 else '') + '</tr>')
+    head.append(f'<tr><th class="nm">名前</th>{gcol_th}' + ('<th class="pmcol">翌日<br>PM duty</th>' if side else '') + ('<th class="memo">メモ</th>' if memo_on else ''))
     for info in days:
         miss_class = ' class="miss"' if info['shortage'] else ''
         miss_class = f' class="c{info["day"]}{" miss" if info["shortage"] else ""}{" pvd" if info.get("prev_missing") else ""}"'
         head.append(f'<th{miss_class} style="color:{head_color(info)}">{info.get("label", info["day"])}<br>{info["weekday"]}</th>')
-    head.append(''.join(f'<th class="sum" style="{count_cell_css(key, True)}">{label}</th>' for key, label in MATRIX_COUNT_COLUMNS)
+    head.append(''.join(f'<th class="sum" style="{count_cell_css(key, True)}">{label}</th>' for key, label in ([] if ng_only else MATRIX_COUNT_COLUMNS))
                 + (f'<th class="sum gph" title="当直と当直のあいだに空いた日数のいちばん短いもの（医師条件の間隔下限と同じ数え方。前月末の当直からも数える）">最小<br>間隔'
                    f'{f"<small class=pvs>{pv_word}分なし</small>" if pv_n else ""}</th>' if show_gap else '')
                 + ('<th class="sum gdh" title="同じグループ（3人以上）の合計の回数の中央値との差">👥グループ<br>内の差</th>' if show_gd else '') + '</tr>')
@@ -1908,7 +1914,7 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False):
     n_doctors = max(len(rows), 1)
     # 左に固定するのは名前の列の幅だけ（「NG人数」）。説明は固定しない残りの列に入れる（横にスクロールしたとき、この行だけ出っぱらないように）
     ng_tr = ['<tr class="ngcount"><td class="nm" style="background:#ffe2c2;color:#7a3a00;font-weight:800">NG人数</td>'
-             + (f'<td class="fx" colspan="{3 if has_group else 2}" style="background:#ffe2c2;color:#7a3a00;font-size:10px;font-weight:700;text-align:left;'
+             + (f'<td class="fx" colspan="{fx_span}" style="background:#ffe2c2;color:#7a3a00;font-size:10px;font-weight:700;text-align:left;'
                 'white-space:normal;line-height:1.2;padding:0 4px">（翌日PM duty含む）</td>' if side else '')]
     def ng_bg(cnt):
         ratio = cnt / n_doctors
@@ -1921,7 +1927,7 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False):
                          f'title="日直NG {top}名・宿直NG {bot}名"><span class="t">{top}</span><span class="b">{bot}</span></td>')
         else:
             ng_tr.append(f'<td class="c{info["day"]}" style="background:{ng_bg(info.get("ng_count", 0))};text-align:center;font-weight:700;color:#7a3a00">{info.get("ng_count", 0)}</td>')
-    ng_tr.append(f'<td class="sum" colspan="{n_sum}" style="font-size:11px;background:#ffe2c2;color:#7a3a00;font-weight:800">／{len(rows)}名中</td></tr>')
+    ng_tr.append((f'<td class="sum" colspan="{n_sum}" style="font-size:11px;background:#ffe2c2;color:#7a3a00;font-weight:800">／{len(rows)}名中</td>' if n_sum else '') + '</tr>')
     body.append(''.join(ng_tr))
     for idx, row in enumerate(rows):
         tip_up = idx >= max(len(rows) - 6, 6)
@@ -1933,7 +1939,7 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False):
         gtd = f'<td class="gp"{gst} title="{html_escape(row.get("group", ""))}">{html_escape(row.get("group", ""))}{g_mid}</td>' if has_group and side else ''
         nm_title = f' title="{html_escape(row["name"])}（{html_escape(row.get("group", ""))}）"' if row.get('group') and not side else ''
         tr = [f'<tr{gsep}><td class="nm"{gst}{nm_title}>{html_escape(row["name"])}</td>{gtd}'
-              + (f'<td class="pmcol">{html_escape(row["pm_duty"])}</td>{memo_cell_html(row, tip_up)}' if side else '')]
+              + (f'<td class="pmcol">{html_escape(row["pm_duty"])}</td>' if side else '') + (memo_cell_html(row, tip_up) if memo_on else '')]
         for info, cell in zip(days, row['cells']):
             col = f'c{info["day"]}'   # 列（日付）ごとの印。カーソルを合わせた列を色付けするのに使う
             gap_class = ' gap' if cell.get('gap') else ''
@@ -1966,14 +1972,14 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False):
              f'title="{MATRIX_ALERT_LABELS[key]}が{(alerts or MATRIX_COUNT_ALERTS).get(key)}回以上です">⚠{row[key]}</td>')
             if count_is_alert(key, row[key], alerts) else
             f'<td class="sum" style="{count_cell_css(key, False)}">{row[key]}</td>'
-            for key, _ in MATRIX_COUNT_COLUMNS) + (min_gap_cell(row, gap_limit, year, month) if show_gap else '')
+            for key, _ in ([] if ng_only else MATRIX_COUNT_COLUMNS)) + (min_gap_cell(row, gap_limit, year, month) if show_gap else '')
             + (group_diff_cell(row) if show_gd else '') + '</tr>')
         body.append(''.join(tr))
     # 医師条件にいない先生（応援の先生など）：入った枠だけを見せる行（回数・NG人数・アラートには入れない）
     ext_rows = matrix_ext_rows(days)
     for k, (name, slots_at) in enumerate(ext_rows):
         tr = [f'<tr class="ext{" first" if k == 0 else ""}"><td class="nm extnm" title="{html_escape(name)}（医師条件にいない先生）">'
-              f'{html_escape(name)}<span class="extag">応援</span></td>{gcol_td}' + ('<td class="pmcol"></td><td class="memo"></td>' if side else '')]
+              f'{html_escape(name)}<span class="extag">応援</span></td>{gcol_td}' + ('<td class="pmcol"></td>' if side else '') + ('<td class="memo"></td>' if memo_on else '')]
         for i, info in enumerate(days):
             col = f'c{info["day"]}'
             if i in slots_at:
@@ -1988,7 +1994,7 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False):
     # 当直が決まっていない枠：枠ごとに1行、その枠の色で表示
     for k, (slot, j) in enumerate(shortage_lines(days)):
         first = ' first' if k == 0 else ''
-        tr = [f'<tr class="short{first}"><td class="nm">⚠️ 未決定</td>{gcol_td}' + ('<td class="fx"></td><td class="fx"></td>' if side else '')]
+        tr = [f'<tr class="short{first}"><td class="nm">⚠️ 未決定</td>{gcol_td}' + ('<td class="fx"></td>' if side else '') + ('<td class="fx"></td>' if memo_on else '')]
         bg, fg = MATRIX_SHIFT_COLORS[slot]
         slot_total = 0
         for info in days:
@@ -9011,6 +9017,46 @@ def annual_result_view(df_result, year, month, staff_names, created, now_word="�
 WORK_STATE_SHEETS_PERIOD = {"legacy": "saved_state_period", "history": "saved_history_period"}
 
 
+VIEW_NG_LEGEND = ("<div style='font-size:.8rem;color:#5b6472;margin:0 0 4px;line-height:1.7'>"
+                  "<b style='color:#c0392b'>×</b>＝NG（平日は宿直）。休日は上半分＝日直・下半分＝宿直に分けて、NGの側に ×"
+                  "　<span style='display:inline-block;width:16px;height:12px;background:repeating-linear-gradient(45deg,#f6c445 0 3px,#fff3c4 3px 6px);"
+                  "border:1px solid #d9b03a;vertical-align:middle'></span> 翌日PM dutyで宿直に入らない日"
+                  "　いちばん上の行：その日にNGの先生の人数（翌日PM dutyを含む）。表の中で左右にスクロールできます</div>")
+
+
+def view_ng_matrix(data, df):
+    """閲覧用の画面：途中保存のNG日を、医師別の当直案と同じ形の表で見せる（当直は入れない。回数・メモの列は出さない）。"""
+    st.markdown("<div style='font-weight:800;color:#24405f;font-size:1.02rem;margin-top:14px'>🗓 NG日（医師別・見るだけ）</div>",
+                unsafe_allow_html=True)
+    try:
+        y, m = int(data.get("year", 0)), int(data.get("month", 0))
+        hol = [int(d) for d in (data.get("holidays") or [])]
+        nxt = bool(data.get("next_special"))
+        if "extra" in data:   # 期間指定版の保存：期間の日付を横に並べる
+            P = TouchokuPeriod(y, m, int(data.get("extra") or 0))
+            n = P.n
+            is_hol = [period_is_holiday(P, d, hol) for d in range(1, n + 1)]
+        else:
+            P = None
+            n = calendar.monthrange(y, m)[1]
+            is_hol = [is_holiday_date(datetime.date(y, m, d), y, m, hol) for d in range(1, n + 1)]
+        empty = pd.DataFrame([{"日付": str(d), "平日/休日": "休日" if is_hol[d - 1] else "平日", **{s: "-" for s in ALL_SHIFT_TYPES}}
+                              for d in range(1, n + 1)])
+        staff = df[df["先生の名前"].astype(str).str.strip() != ""].reset_index(drop=True)
+        if P is not None:
+            days, rows = period_build_duty_matrix(empty, staff, P, hol, nxt)
+        else:
+            days, rows = build_duty_matrix(empty, staff, y, m, hol, nxt)
+        html = duty_matrix_html(days, rows, y, m, {k: 0 for k in MATRIX_COUNT_ALERTS}, ng_only=True)
+        i, j = html.find('<div class="dm-legend">'), html.find('<div class="dm-wrap">')
+        if 0 <= i < j:
+            html = html[:i] + html[j:]   # 当直案の凡例は出さない（NG日だけの短い説明にする）
+        st.markdown(VIEW_NG_LEGEND, unsafe_allow_html=True)
+        st.markdown(html, unsafe_allow_html=True)
+    except Exception:
+        st.info("この保存のNG日は、表にできませんでした。")
+
+
 def staff_view_page():
     """
     閲覧専用の画面（…/?mode=view）。閲覧用パスワード（view_password）を入れた人だけが、
@@ -9052,8 +9098,6 @@ def staff_view_page():
     for c in (NG_COLUMN, REQUEST_COLUMN, "翌日PM duty", DOC_GROUP_COLUMN, *DOC_PREF_COLUMNS):
         if c in df.columns:
             df[c] = df[c].map(lambda v: "" if clean_text(v).lower() in ("nan", "none", "<na>") else clean_text(v))
-    # NG日の列は、いちばん長い先生のNG日が入る幅にする（ほかの列は列名が見える最小限）
-    _ng_len = max([len(clean_text(v)) for v in df.get(NG_COLUMN, pd.Series(dtype=str)).tolist()] + [10])
     # グループの設定（見るだけ）：グループごとに担当する枠（◯△×）とメモ
     rules = normalize_group_rules(data.get("group_rules")) if data.get("group_rules") is not None else {}
     st.markdown("<div style='font-weight:800;color:#24405f;font-size:1.02rem;margin-top:6px'>👥 グループの設定（見るだけ）</div>",
@@ -9074,7 +9118,8 @@ def staff_view_page():
         st.caption("◯：担当する　△：できるだけ担当しない（ほかの先生で埋まらないときだけ担当する）　×：担当しない（ただし、確定当直で決めた分は×でも担当します）")
     # 医師条件（見るだけ）：グループの設定の下。高さは当直作成版の③の表と同じにして、ほかの先生は表の中をスクロールして見る
     st.markdown("<div style='font-weight:800;color:#24405f;font-size:1.02rem;margin-top:14px'>📋 医師条件</div>", unsafe_allow_html=True)
-    staff_table(df, editable=False, show_ng=True, max_height=300, ng_width=min(900, 8 * _ng_len + 30))
+    staff_table(df, editable=False, show_ng=False, max_height=300)   # NG日は下の表（医師別）で見る
+    view_ng_matrix(data, df)   # 🗓 NG日（医師別・見るだけ）：医師別の当直案と同じ形の表
     # 年間の当直回数（見るだけ）：途中保存に入っている回数（先生ごと・月ごとの回数と、集計だけのファイルの回数）を、その保存の集計の区切りで合計する
     _store_at, _store = annual_store_info()   # 年間の回数は、通常版・期間指定版で共通の保存を使う（まだ一度も保存していなければ、この途中保存の分）
     annual = _store if _store is not None else (data.get("annual") or {})
