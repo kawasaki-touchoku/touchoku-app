@@ -2977,7 +2977,9 @@ def add_type_cap(model, worked, forced_vars, cap, bound):
     model.Add(sum(worked) <= cap + extra)
 
 
-def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None):
+def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None, probe_seed=None, probe_hint=frozenset()):
+    # probe_seed：🎲 空きやすい枠の種類を調べるときだけ渡す（全部埋まる案の計算は飛ばし、優先順位を同じ＋ランダムにして、枠の種類ごとの空き枠の数だけ返す）
+    # probe_hint：今の当直案 {(日, 先生, 枠)}（計算の出発点にする）
     locked_days = set(locked_days)   # 「別途決定」の日：別の方法で当番を決めるので、ここでは割り当てない（確定当直だけ残す）
     _, num_days = calendar.monthrange(target_year, target_month)
     days = range(1, num_days + 1)
@@ -3255,7 +3257,10 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = 60.0
     solver.parameters.random_seed = random.randint(1, 10000)
-    status = solver.Solve(model)
+    if probe_seed is not None:
+        status = cp_model.INFEASIBLE   # 🎲 調べるだけ：全部埋まる案の計算は飛ばす
+    else:
+        status = solver.Solve(model)
 
     if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         result_df = build_schedule(lambda key: solver.Value(shifts[key]))
@@ -3307,6 +3312,11 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
             group_keys = [key for key in dummies if key[1] in group]
             missing_score += weight * sum(dummies[key] for key in group_keys)
             accumulated_bound += weight * sum(required_count(d, s) for d, s in group_keys)
+        if probe_seed is not None:
+            # 🎲 優先順位は全部同じ。空き枠の数をいちばん少なくしたうえで、どの枠を空けるかはランダム（0〜9の小さな重み）
+            probe_rng = random.Random(probe_seed)
+            probe_w = 10 * sum(required_count(d, s) for d, s in dummies) + 1
+            missing_score = sum((probe_w + probe_rng.randint(0, 9)) * var for var in dummies.values())
         excess_bound = len(r_excess) * len(doctors)
         relax_model.Minimize(missing_score * (excess_bound + 1) + sum(r_excess))
         # 枠ごとの上限が空欄の枠（できれば2回まで）の、3回目以上の分（2段目で減らす）
@@ -3314,7 +3324,18 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
 
         relax_solver = cp_model.CpSolver()
         relax_solver.parameters.max_time_in_seconds = 15.0
+        if probe_seed is not None:
+            relax_solver.parameters.random_seed = probe_seed % 100000 + 1
+            for key, var in r_shifts.items():   # 今の当直案から計算を始める（早く良い案にたどり着くため）
+                relax_model.AddHint(var, 1 if key in probe_hint else 0)
         relax_status = relax_solver.Solve(relax_model)
+        if probe_seed is not None:   # 🎲 枠の種類ごとの空き枠の数だけ返す
+            if relax_status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                return None
+            probe_counts = {st_: 0 for st_ in ALL_SHIFT_TYPES}
+            for (_d, st_), var in dummies.items():
+                probe_counts[st_] += int(relax_solver.Value(var))
+            return probe_counts
         relax_solver = relax_soft_cap_pass(relax_model, relax_solver, relax_status, r_shifts, missing_score, r_excess, relax_soft_terms)
 
         if relax_status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
@@ -3352,6 +3373,163 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
     return None, False, reasons, None, None
 
 
+# ==========================================
+# 🎲 空きやすい枠の種類を調べる
+# 枠の優先順位を全部同じにして、どの枠を空けるかをランダムにして何回か作り、枠の種類ごとに空き枠を数える。
+# 「B宿直ばかり空く」なら、B宿直に入れる先生が足りない。まんべんなく空くなら、全体の人数が足りない。
+# ==========================================
+PROBE_RUNS = 5
+PROBE_FOCUS_SHARE = 0.5   # 1つの種類が空き枠のこの割合以上なら「空きやすい」と出す
+
+
+def probe_hint_from(result_df):
+    """今の当直案（表）→ {(何日目, 先生, 枠)}。調べる計算の出発点にする。"""
+    hint = set()
+    if result_df is None:
+        return frozenset()
+    for i, (_, row) in enumerate(result_df.iterrows()):
+        for s in ALL_SHIFT_TYPES:
+            for name in re.split(r'[、,]', str(row.get(s, ''))):
+                name = name.strip()
+                if is_fixed_name(name):
+                    hint.add((i + 1, name, s))
+    return frozenset(hint)
+
+
+def probe_current_missing(result_df):
+    """今の当直案の空き枠の数（なければ None）。"""
+    if result_df is None:
+        return None
+    return sum(int(x) for s in ALL_SHIFT_TYPES if s in result_df for v in result_df[s] for x in re.findall(r'不足\((\d+)名', str(v)))
+
+
+def summarize_probe(results, runs, ref=None):
+    """何回か作った結果（枠の種類ごとの空き枠の数）をまとめる。
+    時間内に計算が終わらず、空き枠が今の当直案やほかの回よりはっきり多い回は、集計に入れない（まちがった見立てを出さないため）。
+    ref：今の当直案の空き枠の数。"""
+    results = [r for r in results if isinstance(r, dict)]
+    if results:
+        best = min([sum(r.values()) for r in results] + ([ref] if ref is not None else []))
+        results = [r for r in results if sum(r.values()) <= best + max(2, best // 5)]
+    if not results:
+        return {'error': True, 'timeout': True, 'asked': runs}
+    n = len(results)
+    slots = {s: (sum(r.get(s, 0) for r in results) / n, sum(1 for r in results if r.get(s, 0) > 0)) for s in ALL_SHIFT_TYPES}
+    return {'runs': n, 'asked': runs, 'slots': slots, 'totals': [sum(r.values()) for r in results]}
+
+
+def probe_shortage_slots(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None,
+                         next_month_special_holiday=False, locked_days=(), annual_balance=None, runs=PROBE_RUNS, current=None):
+    """🎲 通常版：優先順位を同じにして runs 回作り、枠の種類ごとの空き枠を数える。"""
+    staff_df, errors = validate_staff_inputs(staff_df, target_year, target_month)
+    if errors or staff_df.empty:
+        return {'error': True}
+    fixed_df, fixed_errors = validate_fixed_inputs(fixed_df, staff_df['先生の名前'].tolist(), target_year, target_month, custom_holidays)
+    if fixed_errors:
+        return {'error': True}
+    hint = probe_hint_from(current)   # 今の当直案から計算を始める
+    results = []
+    for _ in range(runs):
+        try:
+            results.append(_generate_shift_core(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df,
+                                                next_month_special_holiday, None, locked_days, annual_balance,
+                                                probe_seed=random.randint(1, 10 ** 9), probe_hint=hint))
+        except Exception:
+            pass
+    return summarize_probe(results, runs, probe_current_missing(current))
+
+
+def period_probe_shortage_slots(P, staff_df, custom_holidays, multi_slots_dict, fixed_df=None,
+                                next_month_special_holiday=False, locked_days=(), annual_balance=None, runs=PROBE_RUNS, current=None):
+    """🎲 期間指定版：優先順位を同じにして runs 回作り、枠の種類ごとの空き枠を数える。"""
+    staff_df, errors = period_validate_staff_inputs(staff_df, P)
+    if errors or staff_df.empty:
+        return {'error': True}
+    fixed_df, fixed_errors = period_validate_fixed_inputs(fixed_df, staff_df['先生の名前'].tolist(), P, custom_holidays)
+    if fixed_errors:
+        return {'error': True}
+    hint = probe_hint_from(current)   # 今の当直案から計算を始める
+    results = []
+    for _ in range(runs):
+        try:
+            results.append(_period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_df,
+                                                 next_month_special_holiday, None, locked_days, annual_balance,
+                                                 probe_seed=random.randint(1, 10 ** 9), probe_hint=hint))
+        except Exception:
+            pass
+    return summarize_probe(results, runs, probe_current_missing(current))
+
+
+def probe_result_html(res, current_missing=None):
+    """🎲 空きやすい枠の種類の結果（表と、見直すとよさそうな条件）。"""
+    e = html_escape
+    css = ("<style>.pb-box{border:2px solid #6b4fa0;border-radius:10px;padding:12px 16px;background:#faf7ff;margin:6px 0 12px}"
+           ".pb-box h4{margin:0 0 4px;color:#4b2d82;font-size:1rem;padding:0}"
+           ".pb-box table{border-collapse:collapse;width:100%;background:#fff;margin:8px 0}"
+           ".pb-box th,.pb-box td{border:1px solid #d9d2ea;padding:5px 8px;text-align:left;font-size:.86rem}"
+           ".pb-box th{background:#efe9fa;font-size:.78rem}.pb-box td.n{text-align:right;font-weight:800;width:110px}"
+           ".pb-box th,.pb-box td{white-space:nowrap}"
+           ".pb-bar{height:14px;background:#e03131;border-radius:3px;display:inline-block;vertical-align:middle}"
+           ".pb-pill{display:inline-block;font-size:.75rem;font-weight:800;border-radius:4px;padding:0 6px;margin-right:2px}"
+           ".pb-msg{background:#fff;border-left:5px solid #e03131;padding:7px 10px;margin-top:6px;line-height:1.7;font-size:.9rem}"
+           ".pb-msg.spread{border-left-color:#c77d14}.pb-msg.ok{border-left-color:#2f8a5b}"
+           ".pb-note{color:#6a7686;font-size:.78rem;margin-top:6px;line-height:1.6}</style>")
+    head = f"<div class='pb-box'><h4>🎲 空きやすい枠の種類（優先順位を同じにして{res.get('asked', PROBE_RUNS)}回作成）</h4>"
+    if res.get('timeout'):
+        return css + head + ("<div class='pb-note'>時間内に計算が終わらず、調べられませんでした（今の当直案より空き枠が多い案しか見つかりませんでした）。"
+                             "もう一度押すと調べられることがあります。</div></div>")
+    if res.get('error'):
+        return css + head + "<div class='pb-note'>調べられませんでした（入力内容にエラーがあります。医師条件と確定当直を確認してください）。</div></div>"
+    n = res['runs']
+    slots = res['slots']
+    total_avg = sum(avg for avg, _ in slots.values())
+
+    def pill(s):
+        bg, fg = MATRIX_SHIFT_COLORS.get(s, ('#eee', '#000'))
+        return f"<span class='pb-pill' style='background:{bg};color:{fg}'>{e(s)}</span>"
+
+    def num(x):
+        return f"{x:.1f}".rstrip('0').rstrip('.') if x else '0'
+
+    parts = [css, head]
+    if total_avg == 0:
+        parts.append("<div class='pb-msg ok'>🟢 優先順位を同じにすると、<b>" + f"{n}回とも全部の枠が埋まりました</b>。"
+                     "今の空き枠は、優先順位の設定（「不足を出してよい枠の順番」）のために出ている可能性があります。もう一度作成してみてください。</div></div>")
+        return ''.join(parts)
+    used = sorted([s for s in ALL_SHIFT_TYPES if slots[s][0] > 0], key=lambda s: -slots[s][0])
+    unused = [s for s in ALL_SHIFT_TYPES if slots[s][0] == 0]
+    top = max(avg for avg, _ in slots.values())
+    parts.append(f"<table><tr><th>枠</th><th>空いた枠（{n}回の平均）</th><th>空いた回数</th><th style='width:38%'></th></tr>")
+    for s in used:
+        avg, times = slots[s]
+        parts.append(f"<tr><td>{pill(s)}</td><td class='n'>{num(avg)}枠</td><td>{n}回中{times}回</td>"
+                     f"<td><span class='pb-bar' style='width:{max(2, round(96 * avg / top))}%'></span></td></tr>")
+    if unused:
+        parts.append(f"<tr><td>{'・'.join(pill(s) for s in unused)}</td><td class='n'>0枠</td><td>{n}回中0回</td><td></td></tr>")
+    parts.append("</table>")
+    first = used[0]
+    share = slots[first][0] / total_avg
+    if share >= PROBE_FOCUS_SHARE:
+        kind_cap = '宿直上限' if first in NIGHT_SHIFTS else '日直上限'
+        parts.append(f"<div class='pb-msg'>🔴 <b>{e(first)}が空きやすい</b>です（空き枠の{round(share * 100)}%）。{e(first)}に入れる先生が足りていません。"
+                     f"先生方の「{e(SLOT_SHORT_LABELS.get(first, first))}上限」「{kind_cap}」を上げる、グループの設定で×にしている先生を見直す、などが効きそうです。</div>")
+    else:
+        parts.append(f"<div class='pb-msg spread'>🟠 <b>特定の種類には集まっていません</b>（いちばん多い{e(first)}でも空き枠の{round(share * 100)}%）。"
+                     "枠の種類の問題ではなく、全体の人数が足りていません。先生方の「月上限」「休日上限」を上げる、などが効きそうです。</div>")
+    totals = res.get('totals') or []
+    if totals:
+        lo, hi = min(totals), max(totals)
+        tot = f"{n}回とも{lo}枠" if lo == hi else f"{lo}〜{hi}枠"
+        cur = f"（今の当直案は{current_missing}枠）" if current_missing is not None else ""
+        dropped = res.get('asked', n) - n
+        if dropped > 0:
+            cur += f"。{res.get('asked', n)}回のうち{dropped}回は時間内に計算が終わらなかったため、集計に入れていません"
+        parts.append(f"<div class='pb-note'>空き枠の合計：{tot}{cur}。今の当直案（優先順位どおり）とは、空く枠が違うことがあります。"
+                     "調べたときの医師条件で作っています。</div>")
+    parts.append("</div>")
+    return ''.join(parts)
+
+
 def generate_shift(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None):
     staff_df, errors = validate_staff_inputs(staff_df, target_year, target_month)
     fixed_df, fixed_errors = validate_fixed_inputs(fixed_df, staff_df.get('先生の名前', pd.Series(dtype=str)).tolist(), target_year, target_month, custom_holidays)
@@ -3380,7 +3558,7 @@ def show_input_errors(messages):
     st.dataframe(pd.DataFrame({"修正が必要な項目": messages}), hide_index=True, use_container_width=True)
 
 
-def show_schedule_notice(result, messages, alerts=None, group_notes=None, gap_notes=None, prev_note=None):
+def show_schedule_notice(result, messages, alerts=None, group_notes=None, gap_notes=None, prev_note=None, probe=None):
     messages = list(dict.fromkeys(str(m).strip() for m in messages if str(m).strip()))
     shortage_rows = []
     if result is not None:
@@ -3394,6 +3572,14 @@ def show_schedule_notice(result, messages, alerts=None, group_notes=None, gap_no
         st.error("当直案を作成できませんでした。")
     elif shortage_rows:
         st.warning(f"不足が残っています：未決定の枠が{sum(shortage_rows)}枠あります（医師別の当直一覧のいちばん下、赤線の下で確認できます）")
+        if probe is not None:   # 🎲 空きやすい枠の種類を調べる（押したときだけ計算する）
+            if st.button(f"🎲 空きやすい枠の種類を調べる（{PROBE_RUNS}回作成・約1〜2分）", key="shortage_probe_btn"):
+                with st.spinner(f"優先順位を同じにして、{PROBE_RUNS}回作っています…（約1〜2分）"):
+                    st.session_state['shortage_probe'] = probe()
+            if st.session_state.get('shortage_probe'):
+                st.markdown(probe_result_html(st.session_state['shortage_probe'], sum(shortage_rows)), unsafe_allow_html=True)
+            else:
+                st.caption(f"優先順位を全部同じにして、ランダムに{PROBE_RUNS}回作り、どの種類の枠が空きやすいかを数えます。今の当直案はそのまま残ります。")
     else:
         st.success("必要人数を満たす当直案ができました。")
 
@@ -6535,7 +6721,8 @@ def period_add_interval_constraints(
                                     past_worked_dates, future_worked_dates, absolute_req_days, absolute_req_specific)
 
 
-def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None):
+def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None, probe_seed=None, probe_hint=frozenset()):
+    # probe_seed・probe_hint：🎲 空きやすい枠の種類を調べるときだけ渡す（通常版と同じ）
     target_year, target_month = P.year, P.month
     locked_days = set(locked_days)   # 「別途決定」の日：別の方法で当番を決めるので、ここでは割り当てない（確定当直だけ残す）
     num_days = P.n
@@ -6814,7 +7001,10 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = 60.0
     solver.parameters.random_seed = random.randint(1, 10000)
-    status = solver.Solve(model)
+    if probe_seed is not None:
+        status = cp_model.INFEASIBLE   # 🎲 調べるだけ：全部埋まる案の計算は飛ばす
+    else:
+        status = solver.Solve(model)
 
     if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         result_df = build_schedule(lambda key: solver.Value(shifts[key]))
@@ -6866,6 +7056,11 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
             group_keys = [key for key in dummies if key[1] in group]
             missing_score += weight * sum(dummies[key] for key in group_keys)
             accumulated_bound += weight * sum(required_count(d, s) for d, s in group_keys)
+        if probe_seed is not None:
+            # 🎲 優先順位は全部同じ。空き枠の数をいちばん少なくしたうえで、どの枠を空けるかはランダム（0〜9の小さな重み）
+            probe_rng = random.Random(probe_seed)
+            probe_w = 10 * sum(required_count(d, s) for d, s in dummies) + 1
+            missing_score = sum((probe_w + probe_rng.randint(0, 9)) * var for var in dummies.values())
         excess_bound = len(r_excess) * len(doctors)
         relax_model.Minimize(missing_score * (excess_bound + 1) + sum(r_excess))
         # 枠ごとの上限が空欄の枠（できれば2回まで）の、3回目以上の分（2段目で減らす）
@@ -6873,7 +7068,18 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
 
         relax_solver = cp_model.CpSolver()
         relax_solver.parameters.max_time_in_seconds = 15.0
+        if probe_seed is not None:
+            relax_solver.parameters.random_seed = probe_seed % 100000 + 1
+            for key, var in r_shifts.items():   # 今の当直案から計算を始める（早く良い案にたどり着くため）
+                relax_model.AddHint(var, 1 if key in probe_hint else 0)
         relax_status = relax_solver.Solve(relax_model)
+        if probe_seed is not None:   # 🎲 枠の種類ごとの空き枠の数だけ返す
+            if relax_status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                return None
+            probe_counts = {st_: 0 for st_ in ALL_SHIFT_TYPES}
+            for (_d, st_), var in dummies.items():
+                probe_counts[st_] += int(relax_solver.Value(var))
+            return probe_counts
         relax_solver = relax_soft_cap_pass(relax_model, relax_solver, relax_status, r_shifts, missing_score, r_excess, relax_soft_terms)
 
         if relax_status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
@@ -10325,7 +10531,7 @@ if fixed_input_errors:
 current_signature = (input_signature(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority), tuple(sorted(locked_days)),
                      json.dumps(annual_balance, ensure_ascii=False, sort_keys=True))
 if 'generated_df' in st.session_state and st.session_state.get('generated_signature') != current_signature:
-    for key in ['generated_df', 'past_worked_dates', 'future_worked_dates', 'generated_warnings', 'generated_signature', 'generated_year', 'generated_month']:
+    for key in ['generated_df', 'past_worked_dates', 'future_worked_dates', 'generated_warnings', 'shortage_probe', 'generated_signature', 'generated_year', 'generated_month']:
         st.session_state.pop(key, None)
     st.session_state['result_needs_refresh'] = True
     st.session_state.pop("create_bar_summary", None)
@@ -10352,6 +10558,7 @@ if len(staff_df) > 0:
                     st.session_state['generated_year'] = year
                     st.session_state['generated_month'] = month
                     st.session_state['generated_warnings'] = error_reasons
+                    st.session_state.pop('shortage_probe', None)   # 🎲 前に調べた結果は消す
                     st.session_state['generated_at'] = remote_now()   # 掲示用Excelの作成日時（年間集計で、あとから作ったほうを使うため）
                     st.session_state['result_needs_refresh'] = False
                 if df_result is not None and not df_result.empty:
@@ -10438,7 +10645,10 @@ if len(staff_df) > 0:
         _gapnotes = annotate_min_gap(matrix_rows, year, month, st.session_state.get('past_worked_dates') or {}, alert_limits.get('min_gap', 0))   # 当直の最小間隔
         # 計算結果のまとめ（不足・注意事項・当直回数のアラート）は、作成ボタンの下の1か所にまとめて出す
         with result_notice_container:
-            show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts, _gnotes, _gapnotes, _pvnote)
+            show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts, _gnotes, _gapnotes, _pvnote,
+                                 probe=lambda: probe_shortage_slots(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df,
+                                                                    next_month_special_holiday, locked_days, annual_balance,
+                                                                    current=st.session_state.get('generated_df')))
         _fit = matrix_fit_toggle()   # ⤢ 画面の幅に合わせる
         st.markdown(duty_matrix_html(matrix_days, matrix_rows, year, month, alert_limits, fit=_fit), unsafe_allow_html=True)
         try:
