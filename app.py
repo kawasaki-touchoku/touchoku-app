@@ -1451,7 +1451,7 @@ def shortage_total(days):
 
 
 # 当直が多すぎる先生を目立たせる基準（この回数以上でアラート。0はアラートなし）。画面で変えられる
-MATRIX_COUNT_ALERTS = {'night': 4, 'day': 0, 'ward': 0, 'outpatient': 0, 'weekday': 0, 'holiday': 3, 'group_diff': 1, 'min_gap': 3}
+MATRIX_COUNT_ALERTS = {'night': 4, 'day': 0, 'ward': 0, 'outpatient': 0, 'weekday': 0, 'holiday': 3, 'group_diff': 1, 'min_gap': 2}
 MATRIX_ALERT_LABELS = {'night': '宿直', 'day': '日直', 'ward': '病棟', 'outpatient': '外来', 'weekday': '平日', 'holiday': '休日', 'total': '合計',
                        'group_diff': 'グループ内の差', 'min_gap': '当直の間隔'}
 MATRIX_SIDE_ALERTS = ('group_diff', 'min_gap')   # 回数のアラートとは別の段に出す設定
@@ -1549,7 +1549,14 @@ def count_alert_text(alerts=None):
     return "・".join(parts)
 
 
+# 合計の列：いちばん目立たせる（紺色の帯で囲み、数字を大きく）
+TOTAL_HEAD_CSS = "background:#1d4e89;color:#fff;font-weight:800;font-size:14px;border-left:3px solid #1d4e89;border-right:3px solid #1d4e89;"
+TOTAL_BODY_CSS = "background:#eaf1fb;color:#0b2e5c;font-weight:900;font-size:17px;border-left:3px solid #1d4e89;border-right:3px solid #1d4e89;"
+
+
 def count_cell_css(key, is_head):
+    if key == 'total':
+        return TOTAL_HEAD_CSS if is_head else TOTAL_BODY_CSS
     head_bg, body_bg = MATRIX_COUNT_GROUP_COLORS[key]
     css = f"background:{head_bg if is_head else body_bg};"
     if key in MATRIX_COUNT_GROUP_STARTS:
@@ -1616,7 +1623,7 @@ def matrix_legend_html(alerts=None):
     _mg = (MATRIX_COUNT_ALERTS if alerts is None else alerts).get('min_gap') or 0
     if _mg:
         legend.append('<span><i style="color:#b42318;background:#ffe3e3;border-color:#e03131;border-radius:999px">⚠ 2日</i>'
-                      f'右端の「最小間隔」：当直と当直のいちばん短い間隔（前月末の当直からも数える）。{_mg}日以下なら赤い札にし、近すぎる2つの当直のマスを赤く囲みます</span>')
+                      f'右端の「最小間隔」：当直と当直のあいだに空いた日数のいちばん短いもの（医師条件の間隔下限と同じ数え方。前月末の当直からも数える）。{_mg}日以下なら赤い札にし、近すぎる2つの当直のマスを赤く囲みます</span>')
     _gd = (MATRIX_COUNT_ALERTS if alerts is None else alerts).get('group_diff') or 0
     if _gd:
         legend.append('<span><i style="color:#a14d00;background:#ffe6cc;border-color:#e8892a;border-radius:999px">▲+1</i><i style="color:#1d4f8a;background:#dcebfb;border-color:#4a8bd6;border-radius:999px">▼−1</i>'
@@ -1654,7 +1661,8 @@ def annotate_min_gap(rows, year, month, past_worked, limit):
                 prev.append(d)
         if prev:
             items = [(max(prev), None)] + items   # 前月末のいちばん新しい当直（表には出ない）
-        pairs = [((b - a).days, a, b, ia, ib) for (a, ia), (b, ib) in zip(items, items[1:])]
+        # 間隔＝あいだに空いた日数（医師条件の「間隔下限」と同じ数え方。12/5の次が12/8なら2日）
+        pairs = [((b - a).days - 1, a, b, ia, ib) for (a, ia), (b, ib) in zip(items, items[1:])]
         if not pairs:
             continue
         gap, a, b, _, _ = min(pairs, key=lambda x: (x[0], x[1]))
@@ -1685,7 +1693,7 @@ def min_gap_cell(row, limit, year, month):
     gap, a, b, n_close = g
     start = datetime.date(int(year), int(month), 1)
     label = gap_dates_label(a, b, start)
-    tip = f"当直と当直のいちばん短い間隔：{label}（{gap}日）" + ("。前月末の当直から数えています" if a < start else "")
+    tip = f"当直と当直のあいだに空いた日数のいちばん短いもの：{label}（あいだ{gap}日）" + ("。前月末の当直から数えています" if a < start else "")
     if limit and gap <= limit:
         more = f" 他{n_close - 1}" if n_close > 1 else ""   # 近すぎる組がほかにもある（行が高くならないよう、日付と同じ行に）
         return (f'<td class="sum gpc" title="{html_escape(tip + (f"（ほかに{n_close - 1}か所）" if n_close > 1 else ""))}"><span class="gpa">⚠ {gap}日</span>'
@@ -1710,7 +1718,7 @@ def gap_alert_setting_ui():
         c1.markdown("<div class='gp-h'>⏱ 当直の間隔</div>", unsafe_allow_html=True)
         c2.number_input("間隔が（日以下）", min_value=0, max_value=31, step=1, key="alert_min_gap")
         c3.markdown("<div class='gp-d'>同じ先生の当直と当直（宿直・日直どちらも。前月末の当直とのあいだも数えます）が、この日数以下のときに知らせます（0＝知らせない）。"
-                    "例：12/5の次が12/8なら間隔は3日。医師条件の「間隔下限」とは別の、見て確かめるための目安です。<br>"
+                    "間隔は、あいだに空いた日数で数えます（医師条件の「間隔下限」と同じ数え方。例：12/5の次が12/8なら、6日・7日の2日）。<br>"
                     "<span class='gp-p'>⚠ 2日</span>← 医師別の当直一覧の右端「最小間隔」の列に出し、近すぎる2つの当直のマスを赤く囲みます</div>",
                     unsafe_allow_html=True)
 
@@ -1891,7 +1899,7 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False):
         miss_class = f' class="c{info["day"]}{" miss" if info["shortage"] else ""}{" pvd" if info.get("prev_missing") else ""}"'
         head.append(f'<th{miss_class} style="color:{head_color(info)}">{info.get("label", info["day"])}<br>{info["weekday"]}</th>')
     head.append(''.join(f'<th class="sum" style="{count_cell_css(key, True)}">{label}</th>' for key, label in MATRIX_COUNT_COLUMNS)
-                + (f'<th class="sum gph" title="当直と当直のいちばん短い間隔（前月末の当直からも数える）">最小<br>間隔'
+                + (f'<th class="sum gph" title="当直と当直のあいだに空いた日数のいちばん短いもの（医師条件の間隔下限と同じ数え方。前月末の当直からも数える）">最小<br>間隔'
                    f'{f"<small class=pvs>{pv_word}分なし</small>" if pv_n else ""}</th>' if show_gap else '')
                 + ('<th class="sum gdh" title="同じグループ（3人以上）の合計の回数の中央値との差">👥グループ<br>内の差</th>' if show_gd else '') + '</tr>')
 
@@ -2295,7 +2303,14 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
     gap_side = Side(style='thick', color='E03131')
     gap_border = Border(left=gap_side, right=gap_side, top=gap_side, bottom=gap_side)
 
+    total_side = Side(style='thick', color='1D4E89')
+
     def style_count_cell(c, key, is_head):
+        if key == 'total':   # 合計の列：いちばん目立たせる（紺色の帯で囲み、数字を大きく）
+            c.fill = fill('#1D4E89' if is_head else '#EAF1FB')
+            c.font = Font(bold=True, size=11 if is_head else 14, color='FFFFFF' if is_head else '0B2E5C')
+            c.border = Border(left=total_side, right=total_side, top=c.border.top, bottom=c.border.bottom)
+            return
         head_bg, body_bg = MATRIX_COUNT_GROUP_COLORS[key]
         c.fill = fill(head_bg if is_head else body_bg)
         if key in MATRIX_COUNT_GROUP_STARTS:
@@ -2642,7 +2657,7 @@ def duty_matrix_xlsx(days, rows, year, month, alerts=None, title=None):
         sg = legend_line(12, '名前とグループの列の色：グループごとの色（グループの設定の上から順。グループが空欄の先生は白）')
         sg.value = 'グループ'; sg.fill = fill(GROUP_ROW_COLORS[0]); sg.font = Font(bold=True, size=9)
     if gap_col and gap_limit:
-        sp = legend_line(14, f'右端の「最小間隔」：当直と当直のいちばん短い間隔（前月末の当直からも数える）。{gap_limit}日以下は赤くし、近すぎる2つの当直のマスを赤い太枠で囲む（作成したときの値）')
+        sp = legend_line(14, f'右端の「最小間隔」：当直と当直のあいだに空いた日数のいちばん短いもの（医師条件の間隔下限と同じ数え方。前月末の当直からも数える）。{gap_limit}日以下は赤くし、近すぎる2つの当直のマスを赤い太枠で囲む（作成したときの値）')
         sp.value = '⚠2日'; sp.fill = fill('#FFE3E3'); sp.font = Font(bold=True, color='B42318'); sp.border = gap_border
     if gd_col:
         sd = legend_line(13, f'右端の「グループ内の差」：同じグループ（3人以上）の合計の回数の中央値より、{gd_limit}回以上多い（▲）・少ない（▼）先生')
@@ -3971,6 +3986,8 @@ def work_state_restore():
             st.session_state[f"ng_manual_comment_{name}_{y}_{m}"] = True
     for k, v in (data.get("alerts") or {}).items():
         if k in MATRIX_COUNT_ALERTS:
+            if k == 'min_gap' and data.get("alerts_gap_basis") != "between" and int(v) > 0:
+                v = int(v) - 1   # 古い保存（日付の差で数えていたころ）は、あいだの日数に直す
             st.session_state[f"alert_{k}"] = int(v)
     for slot, rank in (data.get("priority") or {}).items():
         st.session_state[f"shortage_priority_{slot}"] = int(rank)
@@ -9097,7 +9114,7 @@ def manual_page():
               "<li>確定当直の「1 前月の当直」が空のまま「🚀 当直案を作成」を押すと、確認が出ます（月の初めの勤務間隔を確かめられないため）。"
               "前月の当直がない月は、「前月の当直はない」にチェックすると、聞かれなくなります。</li>"
               "<li>「⏱ 当直の間隔」（下の段）：同じ先生の当直と当直（前月末の当直とのあいだも含む）が、この日数以下のときに、表の右端の「最小間隔」の列に赤い札を出し、"
-              "近すぎる2つの当直のマスを赤く囲みます（初期設定は3日）。</li>"
+              "近すぎる2つの当直のマスを赤く囲みます（あいだに空いた日数で数えます。初期設定は2日）。</li>"
               "<li>「👥 グループ内の差」（下の段）：同じグループ（3人以上）の合計の回数の中央値と比べて、この数以上多い先生に▲、少ない先生に▼の札を、"
               "表の右端の「👥グループ内の差」の列に出します（初期設定は1回）。NGの日が多いなど、理由が分かるときは計算結果のまとめに出ます。</li></ul></div>"
             + "<div class='part'><div class='pt'>表の見方（表のすぐ上の凡例と同じ）</div>" + MATRIX_LEGEND_CSS + matrix_legend_html()
@@ -10260,6 +10277,7 @@ work_snapshot = {
     "comments": {n: list(v) for n, v in imported_comments(year, month).items()},
     "comments_manual": manual_comment_names(year, month),   # ②で手入力したコメント（URLの取り込みで消さない）
     "alerts": {k: int(st.session_state.get(f"alert_{k}", v) or 0) for k, v in MATRIX_COUNT_ALERTS.items()},
+    "alerts_gap_basis": "between",   # 当直の間隔は「あいだに空いた日数」（これがない古い保存は日付の差なので、読むときに1減らす）
     "annual": annual_snapshot(year, month),   # 年間の当直回数（月ごとの回数だけ）
     "group_rules": st.session_state.get("group_rules_current", default_group_rules()),   # 👥 グループの設定（メモを含む）
     "paper_notes": st.session_state.get(PAPER_NOTES_KEY, PAPER_NOTES_DEFAULT),   # 紙で配る当直不可日の用紙の注意書き
@@ -10410,7 +10428,7 @@ if len(staff_df) > 0:
             for _col, _k in zip(_acols, _akeys):
                 _col.number_input(f"{MATRIX_ALERT_LABELS[_k]}（回以上）", min_value=0, max_value=31, step=1, key=f"alert_{_k}")
             _acols[-1].button("初期設定に戻す", key="alert_reset", on_click=_reset_alerts,
-                              help="宿直4回以上・休日3回以上・当直の間隔3日以下・グループ内の差（中央値との差）1回以上に戻します（ほかは0＝アラートなし）")
+                              help="宿直4回以上・休日3回以上・当直の間隔2日以下・グループ内の差（中央値との差）1回以上に戻します（ほかは0＝アラートなし）")
             gap_alert_setting_ui()    # ⏱ 当直の間隔（ほかのアラートとは別の段）
             group_diff_setting_ui()   # 👥 グループ内の差（ほかのアラートとは別の段）
         alert_limits = {_k: int(st.session_state.get(f"alert_{_k}", _v) or 0) for _k, _v in MATRIX_COUNT_ALERTS.items()}

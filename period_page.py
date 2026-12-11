@@ -480,6 +480,8 @@ def work_state_restore():
             st.session_state[f"ng_manual_comment_{name}_{y}_{m}"] = True
     for k, v in (data.get("alerts") or {}).items():
         if k in MATRIX_COUNT_ALERTS:
+            if k == 'min_gap' and data.get("alerts_gap_basis") != "between" and int(v) > 0:
+                v = int(v) - 1   # 古い保存（日付の差で数えていたころ）は、あいだの日数に直す
             st.session_state[f"alert_{k}"] = int(v)
     for slot, rank in (data.get("priority") or {}).items():
         st.session_state[f"shortage_priority_{slot}"] = int(rank)
@@ -1656,6 +1658,7 @@ work_snapshot = {
     "comments": {n: list(v) for n, v in imported_comments(year, month).items()},
     "comments_manual": manual_comment_names(year, month),   # ②で手入力したコメント（URLの取り込みで消さない）
     "alerts": {k: int(st.session_state.get(f"alert_{k}", v) or 0) for k, v in MATRIX_COUNT_ALERTS.items()},
+    "alerts_gap_basis": "between",   # 当直の間隔は「あいだに空いた日数」（これがない古い保存は日付の差なので、読むときに1減らす）
     "annual": annual_snapshot(year, month),   # 年間の当直回数（月ごとの回数だけ）
     "group_rules": st.session_state.get("group_rules_current", default_group_rules()),   # 👥 グループの設定（メモを含む）
     "paper_notes": st.session_state.get(PAPER_NOTES_KEY, PAPER_NOTES_DEFAULT),   # 紙で配る当直不可日の用紙の注意書き
@@ -1805,7 +1808,7 @@ if len(staff_df) > 0:
             for _col, _k in zip(_acols, _akeys):
                 _col.number_input(f"{MATRIX_ALERT_LABELS[_k]}（回以上）", min_value=0, max_value=31, step=1, key=f"alert_{_k}")
             _acols[-1].button("初期設定に戻す", key="alert_reset", on_click=_reset_alerts,
-                              help="宿直4回以上・休日3回以上・当直の間隔3日以下・グループ内の差（中央値との差）1回以上に戻します（ほかは0＝アラートなし）")
+                              help="宿直4回以上・休日3回以上・当直の間隔2日以下・グループ内の差（中央値との差）1回以上に戻します（ほかは0＝アラートなし）")
             gap_alert_setting_ui()    # ⏱ 当直の間隔（ほかのアラートとは別の段）
             group_diff_setting_ui()   # 👥 グループ内の差（ほかのアラートとは別の段）
         alert_limits = {_k: int(st.session_state.get(f"alert_{_k}", _v) or 0) for _k, _v in MATRIX_COUNT_ALERTS.items()}
