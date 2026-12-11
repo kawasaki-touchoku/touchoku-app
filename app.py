@@ -883,8 +883,76 @@ def gap_marks(gap_blocked, name, d, holiday):
     return (bool(day_b) and holiday), bool(night_b)
 
 
+def slack_term(slack, model, key, ub):
+    """
+    案B（全部の枠が埋まる、いちばん少ない変更を探す計算）だけで使う「条件をゆるめる量」。
+    slack が None（ふつうの計算）のときは 0 を返すので、条件はこれまでとまったく同じになる。
+    同じ条件（key）には同じ変数を使う。slack[key] = (変数, 上限)。
+    """
+    if slack is None:
+        return 0
+    if key not in slack:
+        slack[key] = (model.NewIntVar(0, ub, 'slack_' + '_'.join(str(k) for k in key)), ub)
+    return slack[key][0]
+
+
+def _add_slack_interval_constraints(model, shifts, doctors, daily_active_shifts, num_days, date_of, min_intervals, day_intervals,
+                                    past_worked_dates, future_worked_dates, absolute_req_days, absolute_req_specific, slack):
+    """
+    案Bの計算用の勤務間隔。ゆるめなければ、ふつうの勤務間隔とまったく同じ条件になる。
+    宿⇔宿 間隔下限・宿⇔日・日⇔日 間隔下限を、先生ごとに何日まで下げるかも一緒に探す。
+    z[k]=1 は「間隔下限を k-1 日以下に下げる」（k が大きいほど先に1になる）。下げる日数＝z の合計。
+    """
+    for doc in doctors:
+        gaps = {'night': min_intervals[doc], 'day': (day_intervals or {}).get(doc, min_intervals[doc])}
+        z = {}
+        for key, g in gaps.items():
+            z[key] = {k: model.NewBoolVar(f'gapz_{key}_{doc}_{k}') for k in range(1, g + 1)}
+            for k in range(1, g):
+                model.Add(z[key][k] <= z[key][k + 1])
+            amount = slack_term(slack, model, ('ngap' if key == 'night' else 'dgap', doc), g)
+            model.Add(amount == sum(z[key].values()) if z[key] else amount == 0)
+        fixed_days = set(absolute_req_days[doc]) | {d for d, s in absolute_req_specific[doc]}
+        worked, night, day = {}, {}, {}
+        for d in range(1, num_days + 1):
+            act = [s for s in daily_active_shifts.get(d, []) if (d, doc, s) in shifts]
+            if not act:
+                continue
+            for store, group in ((worked, ALL_SHIFT_TYPES), (night, NIGHT_SHIFTS), (day, DAY_SHIFTS)):
+                vs = [shifts[d, doc, s] for s in act if s in group]
+                if vs:
+                    store[d] = model.NewBoolVar(f'sw_{doc}_{d}_{len(store)}')
+                    model.AddMaxEquality(store[d], vs)
+        for d in worked:
+            for o in range(d + 1, min(num_days, d + max(gaps.values())) + 1):
+                if o not in worked or (d in fixed_days and o in fixed_days):
+                    continue
+                k = o - d
+                if k <= gaps['night'] and d in night and o in night:
+                    model.Add(night[d] + night[o] <= 1 + z['night'][k])
+                if k <= gaps['day']:
+                    if d in day:
+                        model.Add(day[d] + worked[o] <= 1 + z['day'][k])
+                    if o in day:
+                        model.Add(worked[d] + day[o] <= 1 + z['day'][k])
+        external = worked_items(past_worked_dates.get(doc, [])) + worked_items(future_worked_dates.get(doc, []))
+        for d in worked:
+            if d in fixed_days:
+                continue
+            for ext, ekind in external:
+                k = abs((date_of(d) - ext).days)
+                if k == 0:
+                    continue
+                for s in daily_active_shifts.get(d, []):
+                    if (d, doc, s) not in shifts:
+                        continue
+                    key = 'night' if (s in NIGHT_SHIFTS and ekind == 'night') else 'day'
+                    if k <= gaps[key]:
+                        model.Add(shifts[d, doc, s] <= z[key][k])
+
+
 def _add_typed_interval_constraints(model, shifts, doctors, daily_active_shifts, num_days, date_of, min_intervals, day_intervals,
-                                    past_worked_dates, future_worked_dates, absolute_req_days, absolute_req_specific):
+                                    past_worked_dates, future_worked_dates, absolute_req_days, absolute_req_specific, slack=None):
     """
     勤務間隔の条件（通常版・期間指定版で共通）。
     宿直→宿直は「宿⇔宿 間隔下限」、日直→宿直・宿直→日直・日直→日直は「宿⇔日・日⇔日 間隔下限」の日数を空ける。
@@ -892,6 +960,10 @@ def _add_typed_interval_constraints(model, shifts, doctors, daily_active_shifts,
     宿⇔日・日⇔日 間隔下限と宿⇔宿 間隔下限が同じ先生は、以前とまったく同じ条件になる（短いほうの日数までは「どの勤務どうしも」、
     そこから長いほうの日数までは、該当する組み合わせだけを制限する）。
     """
+    if slack is not None:   # 案Bの計算（間隔下限を下げることも一緒に探す）
+        _add_slack_interval_constraints(model, shifts, doctors, daily_active_shifts, num_days, date_of, min_intervals, day_intervals,
+                                        past_worked_dates, future_worked_dates, absolute_req_days, absolute_req_specific, slack)
+        return
     for doc in doctors:
         night_gap = min_intervals[doc]
         day_gap = (day_intervals or {}).get(doc, night_gap)
@@ -954,11 +1026,12 @@ def add_interval_constraints(
     absolute_req_days,
     absolute_req_specific,
     day_intervals=None,
+    slack=None,
 ):
     """確定同士は維持し、自動割当と全勤務の間隔を制限する（宿直→宿直は宿⇔宿 間隔下限、日直がからむ組み合わせは宿⇔日・日⇔日 間隔下限）。"""
     _add_typed_interval_constraints(model, shifts, doctors, daily_active_shifts, num_days,
                                     lambda d: datetime.date(target_year, target_month, d), min_intervals, day_intervals,
-                                    past_worked_dates, future_worked_dates, absolute_req_days, absolute_req_specific)
+                                    past_worked_dates, future_worked_dates, absolute_req_days, absolute_req_specific, slack)
 
 
 # ==========================================
@@ -2955,11 +3028,12 @@ def audit_schedule(result, staff, year, month, holidays, multi, past, future, ne
 # ==========================================
 # 当直計算ロジック
 # ==========================================
-def add_type_cap(model, worked, forced_vars, cap, bound):
+def add_type_cap(model, worked, forced_vars, cap, bound, relax=0):
     # 上限を緩めるのは、その枠で実際に確定した回数が上限を超える分だけ。
+    # relax：案Bの計算で、上限を上げる量（ふつうの計算では 0）
     extra = model.NewIntVar(0, bound, 'fixed_type_extra')
     model.AddMaxEquality(extra, [0, sum(forced_vars) - cap])
-    model.Add(sum(worked) <= cap + extra)
+    model.Add(sum(worked) <= cap + extra + relax)
 
 
 def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None):
@@ -3084,7 +3158,8 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
     # 通常計算と不足許容計算で共通の条件。
     # ここを直せば両方の計算に反映される（片方だけ直し忘れることがない）。
     # ------------------------------------------------------------------
-    def add_common_constraints(model, x):
+    def add_common_constraints(model, x, slack=None):
+        # slack：案B（全部の枠が埋まる、いちばん少ない変更を探す計算）だけで渡す。ふつうの計算では None（条件は今までどおり）
         worked_all = {}
         holiday_worked = {}
         blocked_by_ng = {"全NG": ALL_SHIFT_TYPES, "日NG": DAY_SHIFTS, "宿NG": NIGHT_SHIFTS}
@@ -3115,8 +3190,9 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
                 if d in fixed_dates:
                     continue
                 if pm_duty_restricted(datetime.date(target_year, target_month, d), hard_weekdays[doc], target_year, target_month, custom_holidays, next_month_special_holiday):
+                    pm_off = slack_term(slack, model, ('pm', doc, WEEKDAYS_JA[(datetime.date(target_year, target_month, d) + datetime.timedelta(days=1)).weekday()]), 1)
                     for s in NIGHT_SHIFTS:
-                        model.Add(x[(d, doc, s)] == 0)
+                        model.Add(x[(d, doc, s)] <= pm_off)
 
             # 確定（枠指定なしの日は、その日のいずれか1枠）
             for d in absolute_req_days[doc]:
@@ -3132,7 +3208,8 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
                     continue
                 worked = [x[(d, doc, s_type)] for d in active_days]
                 forced_vars = [x[(d, doc, s_type)] for d in active_days if (d, s_type) in absolute_req_specific[doc] or d in absolute_req_days[doc]]
-                add_type_cap(model, worked, forced_vars, max_shifts_per_type[doc][s_type], num_days)
+                add_type_cap(model, worked, forced_vars, max_shifts_per_type[doc][s_type], num_days,
+                             slack_term(slack, model, ('slot', doc, s_type), num_days) if max_shifts_per_type[doc][s_type] > 0 else 0)
 
             # 宿直上限・日直上限（A・B・外来を合わせた回数。空欄なら制限なし）
             for col, slots in GROUP_CAP_COLUMNS.items():
@@ -3144,17 +3221,18 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
                     continue
                 forced_vars = [x[(d, doc, s)] for d in days for s in daily_active_shifts[d] if s in slots
                                and ((d, s) in absolute_req_specific[doc] or d in absolute_req_days[doc])]
-                add_type_cap(model, worked, forced_vars, cap, num_days)
+                add_type_cap(model, worked, forced_vars, cap, num_days,
+                             slack_term(slack, model, ('group', doc, col), num_days) if cap > 0 else 0)
 
             # 月間上限
             all_vars = [x[(d, doc, s)] for d in days for s in daily_active_shifts[d]]
-            model.Add(sum(all_vars) <= total_cap(doc))
+            model.Add(sum(all_vars) <= total_cap(doc) + slack_term(slack, model, ('total', doc), num_days))
             worked_all[doc] = all_vars
 
             # 休日上限
             hol_vars = [x[(d, doc, s)] for d in days if is_holiday(d) for s in daily_active_shifts[d]]
             abs_hol_count = sum(1 for d in absolute_req_days[doc] if is_holiday(d)) + sum(1 for d, _ in absolute_req_specific[doc] if is_holiday(d))
-            model.Add(sum(hol_vars) <= max(max_hol_shifts_per_doc[doc], abs_hol_count))
+            model.Add(sum(hol_vars) <= max(max_hol_shifts_per_doc[doc], abs_hol_count) + slack_term(slack, model, ('hol', doc), num_days))
             holiday_worked[doc] = hol_vars
 
         # 勤務間隔
@@ -3163,7 +3241,7 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
             num_days=num_days, target_year=target_year, target_month=target_month,
             min_intervals=min_intervals, past_worked_dates=past_worked_dates,
             future_worked_dates=future_worked_dates, absolute_req_days=absolute_req_days,
-            absolute_req_specific=absolute_req_specific, day_intervals=day_intervals,
+            absolute_req_specific=absolute_req_specific, day_intervals=day_intervals, slack=slack,
         )
         return worked_all, holiday_worked
 
@@ -3319,6 +3397,31 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
                     night_gap=min_intervals, day_gap=day_intervals, past=past_worked_dates, future=future_worked_dates))
             except Exception:
                 pass
+            try:   # 💡 案B：全部の枠が埋まる、いちばん少ない変更（空き枠が少ないときだけ。うまくいかなくても、当直案はそのまま出す）
+                hint_total = sum(int(relax_solver.Value(var)) for var in dummies.values())
+                if hint_total > 0:
+                    def plan_now(key):
+                        kind, doc = key[0], key[1]
+                        if kind == 'pm':
+                            return f'翌日PM duty（{key[2]}曜）', None
+                        if kind == 'slot':
+                            return f'{SLOT_SHORT_LABELS.get(key[2], key[2])}上限', max_shifts_per_type[doc][key[2]]
+                        if kind == 'group':
+                            return key[2], group_caps[doc].get(key[2])
+                        if kind == 'total':
+                            return '月上限', total_cap(doc)
+                        if kind == 'hol':
+                            return '休日上限', max_hol_shifts_per_doc[doc]
+                        if kind == 'ngap':
+                            return '宿⇔宿 間隔下限', min_intervals[doc]
+                        return '宿⇔日・日⇔日 間隔下限', day_intervals.get(doc, min_intervals[doc])
+                    partial_df.attrs['shortage_plan'] = solve_shortage_plan(
+                        doctors, days, daily_active_shifts, required_count, add_common_constraints,
+                        lambda key: relax_solver.Value(r_shifts[key]), plan_now,
+                        lambda pd_, ps_: f"{datetime.date(target_year, target_month, pd_).month}/{datetime.date(target_year, target_month, pd_).day}({WEEKDAYS_JA[datetime.date(target_year, target_month, pd_).weekday()]}) {ps_}",
+                        hint_total)
+            except Exception:
+                pass
             bottlenecks = []
             missing_by_shift = {s: 0 for s in ALL_SHIFT_TYPES}
             for d in days:
@@ -3384,6 +3487,106 @@ def show_input_errors(messages):
 # 空き枠ごとに、今の当直案のまま「条件を1つだけ変えれば、ほかの当直を動かさずに入れる先生」を探す。
 # NG日・同じ日の当直・上限0回（グループの×など）は、変える候補にしない。
 # ==========================================
+SHORTAGE_PLAN_MAX_MISSING = 5   # 案B：空き枠がこの数以下のときだけ計算する
+
+
+def solve_shortage_plan(doctors, days, daily_active_shifts, required_count, add_constraints, hint_value, now_of, slot_label, missing_before):
+    """
+    案B：「どの条件を変えれば全部の枠が埋まるか」を計算で探す（ほかの先生の当直の入れ替えも含める）。
+    1. 空き枠をいちばん少なく　2. 変える条件の数をいちばん少なく　3. 変える量をいちばん少なく、の順に探す。
+    NG日・同じ日の当直・上限0回（グループの×）・確定当直は変えない。
+    """
+    if missing_before > SHORTAGE_PLAN_MAX_MISSING:
+        return {'skipped': True, 'before': missing_before}
+    model = cp_model.CpModel()
+    xs = {(d, doc, s): model.NewBoolVar(f'p_{d}_{doc}_{s}') for d in days for doc in doctors for s in daily_active_shifts[d]}
+    dummies, overs = {}, []
+    for d in days:
+        for s in daily_active_shifts[d]:
+            dummies[(d, s)] = model.NewIntVar(0, required_count(d, s), f'p_dummy_{d}_{s}')
+            over = model.NewIntVar(0, len(doctors), f'p_over_{d}_{s}')
+            overs.append(over)
+            model.Add(sum(xs[(d, doc, s)] for doc in doctors) + dummies[(d, s)] == required_count(d, s) + over)
+    slack = {}
+    add_constraints(model, xs, slack)
+    flags = []
+    total_ub = 0
+    for key, (var, ub) in slack.items():
+        b = model.NewBoolVar('p_changed_' + '_'.join(str(k) for k in key))
+        model.Add(var <= ub * b)
+        flags.append(b)
+        total_ub += ub
+    amount_bound = total_ub + len(overs) * len(doctors) + 1
+    change_bound = len(flags) + 1
+    model.Minimize(sum(dummies.values()) * change_bound * amount_bound
+                   + sum(flags) * amount_bound + sum(v for v, _ in slack.values()) + sum(overs))
+    for key, var in xs.items():
+        model.AddHint(var, hint_value(key))
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = 20.0
+    status = solver.Solve(model)
+    if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        return None
+    changes = []
+    for key, (var, ub) in slack.items():
+        amount = int(solver.Value(var))
+        if amount <= 0:
+            continue
+        name, now = now_of(key)
+        if key[0] == 'pm':
+            changes.append((key[1], name, None, None))
+        elif key[0] in ('ngap', 'dgap'):
+            changes.append((key[1], name, now, now - amount))
+        else:
+            changes.append((key[1], name, now, now + amount))
+    order = {doc: i for i, doc in enumerate(doctors)}
+    changes.sort(key=lambda c: (order.get(c[0], 0), c[1]))
+    left = [slot_label(d, s) for (d, s), var in sorted(dummies.items(), key=lambda kv: (kv[0][0], ALL_SHIFT_TYPES.index(kv[0][1])))
+            for _ in range(int(solver.Value(var)))]
+    if len(left) >= missing_before and status != cp_model.OPTIMAL:
+        return {'skipped': False, 'timeout': True, 'before': missing_before}   # 時間内に、空き枠を減らせる変更が見つからなかった
+    if len(left) >= missing_before:
+        changes = []   # 変えても空き枠は減らない
+    return {'skipped': False, 'before': missing_before, 'after': len(left), 'changes': changes, 'left': left,
+            'optimal': status == cp_model.OPTIMAL}
+
+
+def shortage_plan_html(plan):
+    """案Bの欄（ヒントの欄のいちばん上）。"""
+    if not plan:
+        return ''
+    e = html_escape
+    if plan.get('skipped'):
+        return (f"<div class='sh-sub' style='margin-bottom:8px'>空き枠が{SHORTAGE_PLAN_MAX_MISSING + 1}つ以上あるため、"
+                "「全部の枠が埋まる変更」は計算していません（原因が多く、答えが出にくいため）。まずは下の「1つの条件で入れる先生」を参考にしてください。</div>")
+    if plan.get('timeout'):
+        return ("<div class='sh-sub' style='margin-bottom:8px'>「全部の枠が埋まる変更」は、計算時間内に見つかりませんでした。"
+                "下の「1つの条件で入れる先生」を参考にしてください（もう一度作成すると見つかることもあります）。</div>")
+    changes = plan.get('changes') or []
+    if not changes:
+        return ("<div class='sh-plan part'><h5>💡 計算で探した変更</h5>"
+                "<div class='sh-note'>変えられる条件（月上限・休日上限・枠ごとの上限・宿直上限・日直上限・間隔下限・翌日PM duty）を変えても、"
+                "空き枠は減らせませんでした。NG日の先生が多い日や、確定当直が重なっている日です。</div></div>")
+    items = ''.join(f"<li><span class='sh-chg'>{e(doc)}</span>：{e(name)} "
+                    + ("<b>を外す</b>" if now is None else f"<b>{now} → {new}</b>") + "</li>"
+                    for doc, name, now, new in changes)
+    n = len(changes)
+    if plan['after'] == 0:
+        head = "💡 全部の枠が埋まる、いちばん少ない変更（計算で探しました）"
+        note = (f"{'この' + str(n) + 'つ' if n > 1 else 'これ'}を変えて、もう一度「当直案を作成」を押すと、空き枠{plan['before']}つがすべて埋まる案があります。"
+                "ほかの先生の当直が入れ替わることがあります。NG日は変える候補にしていません。")
+        cls, left = 'sh-plan', ''
+    else:
+        head = "💡 空き枠をいちばん減らせる変更（計算で探しました）"
+        note = f"この変更で、空き枠は{plan['before']}つ → {plan['after']}つになります。NG日は変える候補にしていません。"
+        cls = 'sh-plan part'
+        left = (f"<div class='sh-left'>それでも埋まらない枠：{e('、'.join(plan['left']))}"
+                "（NG日の先生が多いなど、変えられる条件だけでは埋まりません）</div>")
+    if not plan.get('optimal'):
+        note += "（計算時間内に見つかった案です。もっと少ない変更で済む場合もあります）"
+    return f"<div class='{cls}'><h5>{head}</h5><ol>{items}</ol>{left}<div class='sh-note'>{note}</div></div>"
+
+
 def find_shortage_hints(missing, assigned, ctx):
     """
     missing：[(日, 枠)]（空き枠）　assigned：{先生: {日: [枠, ...]}}（今の当直案）
@@ -3478,8 +3681,8 @@ def shortage_hint_change_text(change):
     return f'{name} {now} → {new}'
 
 
-def shortage_hints_html(hints):
-    """埋まらない枠を埋めるヒントの欄（HTML）。"""
+def shortage_hints_html(hints, plan=None):
+    """埋まらない枠を埋めるヒントの欄（HTML）。plan：案B（計算で探した、全部の枠が埋まる変更）。"""
     if not hints:
         return ''
     e = html_escape
@@ -3501,8 +3704,16 @@ def shortage_hints_html(hints):
            ".sh-pill{display:inline-block;font-size:.72rem;font-weight:800;border-radius:4px;padding:0 6px;margin-left:6px}"
            ".sh-why{color:#9a3412;font-weight:700}.sh-to{color:#1d4e89;font-weight:700}"
            ".sh-rest{color:#6a7686;font-size:.78rem}.sh-none{color:#6a7686}"
-           ".sh-box summary{font-weight:700;color:#31333f;cursor:pointer;margin:6px 0;border-top:1px solid #c9d4e3;padding-top:8px}</style>")
-    parts = [css, "<div class='sh-box'><h4>🔍 埋まらない枠を埋めるヒント</h4>",
+           ".sh-box summary{font-weight:700;color:#31333f;cursor:pointer;margin:6px 0;border-top:1px solid #c9d4e3;padding-top:8px}"
+           ".sh-plan{background:#fff;border:2px solid #2f8a5b;border-radius:9px;padding:9px 14px;margin:6px 0 12px}"
+           ".sh-plan.part{border-color:#c77d14}"
+           ".sh-plan h5{margin:0 0 4px;font-size:.95rem;color:#1f6e46;padding:0}.sh-plan.part h5{color:#9a5a00}"
+           ".sh-plan ol{margin:3px 0 5px;padding-left:22px}.sh-plan li{margin:2px 0;font-size:.92rem}"
+           ".sh-note{color:#5b6472;font-size:.8rem;line-height:1.6}"
+           ".sh-left{color:#9a3412;font-weight:700;font-size:.84rem;margin:3px 0}"
+           ".sh-a{font-weight:700;color:#31333f;font-size:.9rem;margin:2px 0 4px}</style>")
+    parts = [css, "<div class='sh-box'><h4>🔍 埋まらない枠を埋めるヒント</h4>", shortage_plan_html(plan),
+             "<div class='sh-a'>1つの条件で入れる先生（ほかの当直は動かさない）</div>" if plan else "",
              "<div class='sh-sub'>今の当直案のまま、<b>先生の条件を1つだけ変えれば入れる先生</b>を探しました（ほかの当直は動かしません）。"
              "NG日は変える候補にしていません。条件を変えたら、もう一度「当直案を作成」を押してください。</div>"]
     if rows:
@@ -3538,7 +3749,7 @@ def shortage_hints_html(hints):
     return ''.join(parts)
 
 
-def show_schedule_notice(result, messages, alerts=None, group_notes=None, gap_notes=None, prev_note=None, hints=None):
+def show_schedule_notice(result, messages, alerts=None, group_notes=None, gap_notes=None, prev_note=None, hints=None, plan=None):
     messages = list(dict.fromkeys(str(m).strip() for m in messages if str(m).strip()))
     shortage_rows = []
     if result is not None:
@@ -3553,7 +3764,7 @@ def show_schedule_notice(result, messages, alerts=None, group_notes=None, gap_no
     elif shortage_rows:
         st.warning(f"不足が残っています：未決定の枠が{sum(shortage_rows)}枠あります（医師別の当直一覧のいちばん下、赤線の下で確認できます）")
         if hints:
-            st.markdown(shortage_hints_html(hints), unsafe_allow_html=True)   # 🔍 埋まらない枠を埋めるヒント
+            st.markdown(shortage_hints_html(hints, plan), unsafe_allow_html=True)   # 🔍 埋まらない枠を埋めるヒント（案A・案B）
     else:
         st.success("必要人数を満たす当直案ができました。")
 
@@ -6687,10 +6898,11 @@ def period_add_interval_constraints(
     absolute_req_days,
     absolute_req_specific,
     day_intervals=None,
+    slack=None,
 ):
     """確定同士は維持し、自動割当と全勤務の間隔を制限する（宿直→宿直は宿⇔宿 間隔下限、日直がからむ組み合わせは宿⇔日・日⇔日 間隔下限）。"""
     _add_typed_interval_constraints(model, shifts, doctors, daily_active_shifts, num_days, period.date, min_intervals, day_intervals,
-                                    past_worked_dates, future_worked_dates, absolute_req_days, absolute_req_specific)
+                                    past_worked_dates, future_worked_dates, absolute_req_days, absolute_req_specific, slack)
 
 
 def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None):
@@ -6816,7 +7028,8 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
     # 通常計算と不足許容計算で共通の条件。
     # ここを直せば両方の計算に反映される（片方だけ直し忘れることがない）。
     # ------------------------------------------------------------------
-    def add_common_constraints(model, x):
+    def add_common_constraints(model, x, slack=None):
+        # slack：案B（全部の枠が埋まる、いちばん少ない変更を探す計算）だけで渡す。ふつうの計算では None（条件は今までどおり）
         worked_all = {}
         holiday_worked = {}
         blocked_by_ng = {"全NG": ALL_SHIFT_TYPES, "日NG": DAY_SHIFTS, "宿NG": NIGHT_SHIFTS}
@@ -6847,8 +7060,9 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
                 if d in fixed_dates:
                     continue
                 if period_pm_restricted(P, d, hard_weekdays[doc], custom_holidays, next_month_special_holiday):
+                    pm_off = slack_term(slack, model, ('pm', doc, WEEKDAYS_JA[(P.date(d) + datetime.timedelta(days=1)).weekday()]), 1)
                     for s in NIGHT_SHIFTS:
-                        model.Add(x[(d, doc, s)] == 0)
+                        model.Add(x[(d, doc, s)] <= pm_off)
 
             # 確定（枠指定なしの日は、その日のいずれか1枠）
             for d in absolute_req_days[doc]:
@@ -6864,7 +7078,8 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
                     continue
                 worked = [x[(d, doc, s_type)] for d in active_days]
                 forced_vars = [x[(d, doc, s_type)] for d in active_days if (d, s_type) in absolute_req_specific[doc] or d in absolute_req_days[doc]]
-                add_type_cap(model, worked, forced_vars, max_shifts_per_type[doc][s_type], num_days)
+                add_type_cap(model, worked, forced_vars, max_shifts_per_type[doc][s_type], num_days,
+                             slack_term(slack, model, ('slot', doc, s_type), num_days) if max_shifts_per_type[doc][s_type] > 0 else 0)
 
             # 宿直上限・日直上限（A・B・外来を合わせた回数。空欄なら制限なし）
             for col, slots in GROUP_CAP_COLUMNS.items():
@@ -6876,17 +7091,18 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
                     continue
                 forced_vars = [x[(d, doc, s)] for d in days for s in daily_active_shifts[d] if s in slots
                                and ((d, s) in absolute_req_specific[doc] or d in absolute_req_days[doc])]
-                add_type_cap(model, worked, forced_vars, cap, num_days)
+                add_type_cap(model, worked, forced_vars, cap, num_days,
+                             slack_term(slack, model, ('group', doc, col), num_days) if cap > 0 else 0)
 
             # 月間上限
             all_vars = [x[(d, doc, s)] for d in days for s in daily_active_shifts[d]]
-            model.Add(sum(all_vars) <= total_cap(doc))
+            model.Add(sum(all_vars) <= total_cap(doc) + slack_term(slack, model, ('total', doc), num_days))
             worked_all[doc] = all_vars
 
             # 休日上限
             hol_vars = [x[(d, doc, s)] for d in days if is_holiday(d) for s in daily_active_shifts[d]]
             abs_hol_count = sum(1 for d in absolute_req_days[doc] if is_holiday(d)) + sum(1 for d, _ in absolute_req_specific[doc] if is_holiday(d))
-            model.Add(sum(hol_vars) <= max(max_hol_shifts_per_doc[doc], abs_hol_count))
+            model.Add(sum(hol_vars) <= max(max_hol_shifts_per_doc[doc], abs_hol_count) + slack_term(slack, model, ('hol', doc), num_days))
             holiday_worked[doc] = hol_vars
 
         # 勤務間隔
@@ -6895,7 +7111,7 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
             num_days=num_days, period=P,
             min_intervals=min_intervals, past_worked_dates=past_worked_dates,
             future_worked_dates=future_worked_dates, absolute_req_days=absolute_req_days,
-            absolute_req_specific=absolute_req_specific, day_intervals=day_intervals,
+            absolute_req_specific=absolute_req_specific, day_intervals=day_intervals, slack=slack,
         )
         return worked_all, holiday_worked
 
@@ -7049,6 +7265,31 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
                     type_cap=lambda doc, hs: None if hs in soft_caps[doc] else max_shifts_per_type[doc][hs],
                     group_caps=group_caps, total_cap=total_cap, hol_cap=lambda doc: max_hol_shifts_per_doc[doc],
                     night_gap=min_intervals, day_gap=day_intervals, past=past_worked_dates, future=future_worked_dates))
+            except Exception:
+                pass
+            try:   # 💡 案B：全部の枠が埋まる、いちばん少ない変更（空き枠が少ないときだけ。うまくいかなくても、当直案はそのまま出す）
+                hint_total = sum(int(relax_solver.Value(var)) for var in dummies.values())
+                if hint_total > 0:
+                    def plan_now(key):
+                        kind, doc = key[0], key[1]
+                        if kind == 'pm':
+                            return f'翌日PM duty（{key[2]}曜）', None
+                        if kind == 'slot':
+                            return f'{SLOT_SHORT_LABELS.get(key[2], key[2])}上限', max_shifts_per_type[doc][key[2]]
+                        if kind == 'group':
+                            return key[2], group_caps[doc].get(key[2])
+                        if kind == 'total':
+                            return '月上限', total_cap(doc)
+                        if kind == 'hol':
+                            return '休日上限', max_hol_shifts_per_doc[doc]
+                        if kind == 'ngap':
+                            return '宿⇔宿 間隔下限', min_intervals[doc]
+                        return '宿⇔日・日⇔日 間隔下限', day_intervals.get(doc, min_intervals[doc])
+                    partial_df.attrs['shortage_plan'] = solve_shortage_plan(
+                        doctors, days, daily_active_shifts, required_count, add_common_constraints,
+                        lambda key: relax_solver.Value(r_shifts[key]), plan_now,
+                        lambda pd_, ps_: f"{P.date(pd_).month}/{P.date(pd_).day}({WEEKDAYS_JA[P.date(pd_).weekday()]}) {ps_}",
+                        hint_total)
             except Exception:
                 pass
             bottlenecks = []
@@ -9542,7 +9783,7 @@ with st.container(key="create_bar"):
     CREATE_BAR_SLOT = st.empty()
     _last = st.session_state.get("create_bar_summary")
     if create_bar_request:
-        create_bar_show("<div class='cb-res wait'>計算しています…（最大75秒）</div>")
+        create_bar_show("<div class='cb-res wait'>計算しています…（最大2分ほど）</div>")
     elif st.session_state.get("result_needs_refresh"):
         create_bar_show("<div class='cb-res wait'>条件が変わりました。もう一度作成してください。</div>")
     elif _last:
@@ -10496,7 +10737,7 @@ if fixed_input_errors:
 current_signature = (input_signature(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority), tuple(sorted(locked_days)),
                      json.dumps(annual_balance, ensure_ascii=False, sort_keys=True))
 if 'generated_df' in st.session_state and st.session_state.get('generated_signature') != current_signature:
-    for key in ['generated_df', 'past_worked_dates', 'future_worked_dates', 'generated_warnings', 'generated_hints', 'generated_signature', 'generated_year', 'generated_month']:
+    for key in ['generated_df', 'past_worked_dates', 'future_worked_dates', 'generated_warnings', 'generated_hints', 'generated_plan', 'generated_signature', 'generated_year', 'generated_month']:
         st.session_state.pop(key, None)
     st.session_state['result_needs_refresh'] = True
     st.session_state.pop("create_bar_summary", None)
@@ -10513,7 +10754,7 @@ if len(staff_df) > 0:
                     "<span>（どこまでスクロールしていても押せます）</span></div>", unsafe_allow_html=True)
         st.caption("※ 押すたびに、同じ条件でも違うパターンの当直案を作ります。気に入った案は、結果の緑のボタン（医師別の当直一覧のExcelと、掲示用のExcel）でダウンロードしてください（作成した当直案は途中保存には含まれません）。")
     if create_clicked:
-        with st.spinner("当直案を計算中…（通常は最大60秒、不足枠の確認を含む場合は計算時間が最大75秒です）"):
+        with st.spinner("当直案を計算中…（通常は最大60秒、空き枠が残る場合は、空き枠の確認とヒントの計算を含めて最大2分ほどです）"):
             try:
                 df_result, success, error_reasons, past_worked_dates, future_worked_dates = generate_shift(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance=annual_balance)
 
@@ -10524,6 +10765,7 @@ if len(staff_df) > 0:
                     st.session_state['generated_month'] = month
                     st.session_state['generated_warnings'] = error_reasons
                     st.session_state['generated_hints'] = df_result.attrs.get('shortage_hints')   # 🔍 埋まらない枠を埋めるヒント
+                    st.session_state['generated_plan'] = df_result.attrs.get('shortage_plan')     # 💡 案B：全部の枠が埋まる変更
                     st.session_state['generated_at'] = remote_now()   # 掲示用Excelの作成日時（年間集計で、あとから作ったほうを使うため）
                     st.session_state['result_needs_refresh'] = False
                 if df_result is not None and not df_result.empty:
@@ -10611,7 +10853,7 @@ if len(staff_df) > 0:
         # 計算結果のまとめ（不足・注意事項・当直回数のアラート）は、作成ボタンの下の1か所にまとめて出す
         with result_notice_container:
             show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts, _gnotes, _gapnotes, _pvnote,
-                                 hints=st.session_state.get('generated_hints'))
+                                 hints=st.session_state.get('generated_hints'), plan=st.session_state.get('generated_plan'))
         _fit = matrix_fit_toggle()   # ⤢ 画面の幅に合わせる
         st.markdown(duty_matrix_html(matrix_days, matrix_rows, year, month, alert_limits, fit=_fit), unsafe_allow_html=True)
         try:

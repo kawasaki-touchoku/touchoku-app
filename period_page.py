@@ -745,7 +745,7 @@ with st.container(key="create_bar"):
     CREATE_BAR_SLOT = st.empty()
     _last = st.session_state.get("create_bar_summary")
     if create_bar_request:
-        create_bar_show("<div class='cb-res wait'>計算しています…（最大75秒）</div>")
+        create_bar_show("<div class='cb-res wait'>計算しています…（最大2分ほど）</div>")
     elif st.session_state.get("result_needs_refresh"):
         create_bar_show("<div class='cb-res wait'>条件が変わりました。もう一度作成してください。</div>")
     elif _last:
@@ -1703,7 +1703,7 @@ if fixed_input_errors:
 current_signature = (input_signature(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority), tuple(sorted(locked_days)),
                      json.dumps(annual_balance, ensure_ascii=False, sort_keys=True))
 if 'generated_df' in st.session_state and st.session_state.get('generated_signature') != current_signature:
-    for key in ['generated_df', 'past_worked_dates', 'future_worked_dates', 'generated_warnings', 'generated_hints', 'generated_signature', 'generated_year', 'generated_month']:
+    for key in ['generated_df', 'past_worked_dates', 'future_worked_dates', 'generated_warnings', 'generated_hints', 'generated_plan', 'generated_signature', 'generated_year', 'generated_month']:
         st.session_state.pop(key, None)
     st.session_state['result_needs_refresh'] = True
     st.session_state.pop("create_bar_summary", None)
@@ -1720,7 +1720,7 @@ if len(staff_df) > 0:
                     "<span>（どこまでスクロールしていても押せます）</span></div>", unsafe_allow_html=True)
         st.caption("※ 押すたびに、同じ条件でも違うパターンの当直案を作ります。気に入った案は、結果の緑のボタン（医師別の当直一覧のExcelと、掲示用のExcel）でダウンロードしてください（作成した当直案は途中保存には含まれません）。")
     if create_clicked:
-        with st.spinner("当直案を計算中…（通常は最大60秒、不足枠の確認を含む場合は計算時間が最大75秒です）"):
+        with st.spinner("当直案を計算中…（通常は最大60秒、空き枠が残る場合は、空き枠の確認とヒントの計算を含めて最大2分ほどです）"):
             try:
                 df_result, success, error_reasons, past_worked_dates, future_worked_dates = generate_shift(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance=annual_balance)
 
@@ -1731,6 +1731,7 @@ if len(staff_df) > 0:
                     st.session_state['generated_month'] = month
                     st.session_state['generated_warnings'] = error_reasons
                     st.session_state['generated_hints'] = df_result.attrs.get('shortage_hints')   # 🔍 埋まらない枠を埋めるヒント
+                    st.session_state['generated_plan'] = df_result.attrs.get('shortage_plan')     # 💡 案B：全部の枠が埋まる変更
                     st.session_state['generated_at'] = remote_now()   # 掲示用Excelの作成日時（年間集計で、あとから作ったほうを使うため）
                     st.session_state['result_needs_refresh'] = False
                 if df_result is not None and not df_result.empty:
@@ -1817,7 +1818,7 @@ if len(staff_df) > 0:
         # 計算結果のまとめ（不足・注意事項・当直回数のアラート）は、作成ボタンの下の1か所にまとめて出す
         with result_notice_container:
             show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts, _gnotes, _gapnotes, _pvnote,
-                                 hints=st.session_state.get('generated_hints'))
+                                 hints=st.session_state.get('generated_hints'), plan=st.session_state.get('generated_plan'))
         _fit = matrix_fit_toggle()   # ⤢ 画面の幅に合わせる
         st.markdown(duty_matrix_html(matrix_days, matrix_rows, year, month, alert_limits, fit=_fit), unsafe_allow_html=True)
         try:
