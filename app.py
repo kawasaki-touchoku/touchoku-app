@@ -3609,6 +3609,8 @@ SIDEBAR_WIDTH_JS = """<script>
     let w = 0;
     if (sb && sb.getAttribute('aria-expanded') !== 'false') { w = Math.max(0, Math.round(sb.getBoundingClientRect().right)); }
     root.style.setProperty('--sbw', w + 'px');
+    // 閉じているときは、左上の「サイドバーを開く」ボタン（»）の分だけ、保存ボタンを右にずらす
+    root.style.setProperty('--sbf', (sb && w < 8 ? 48 : w) + 'px');
   }
   update();
   if (!window.parent.__sbwWatch) {
@@ -5496,9 +5498,10 @@ WORK_SAVE_FLOAT_CSS = """
     background: transparent;
 }
 .st-key-work_save_float > div { width: auto !important; flex: 0 0 auto !important; }
-/* 左のサイドバー（🎲 空きやすい枠の種類）を開いているときは、サイドバーの右から置く（--sbw はサイドバーの幅。下の帯も同じ） */
+/* 左のサイドバー（🎲 空きやすい枠の種類）を開いているときは、サイドバーの右から置く（--sbw はサイドバーの幅。下の帯も同じ）。
+   閉じているときも、左上の「サイドバーを開く」ボタン（»）を隠さないように、その分だけ右に置く（--sbf） */
 @media (min-width: 641px) {
-    .st-key-work_save_float { left: calc(var(--sbw, 0px) + 1rem); }
+    .st-key-work_save_float { left: calc(var(--sbf, 0px) + 1rem); }
     .st-key-create_bar { left: var(--sbw, 0px) !important; }
 }
 .st-key-work_save_float button { min-height: 2.2rem; padding: 0.2rem 0.9rem; font-weight: 700; white-space: nowrap; }
