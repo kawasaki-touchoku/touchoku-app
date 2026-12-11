@@ -910,7 +910,9 @@ def _add_slack_interval_constraints(model, shifts, doctors, daily_active_shifts,
             z[key] = {k: model.NewBoolVar(f'gapz_{key}_{doc}_{k}') for k in range(1, g + 1)}
             for k in range(1, g):
                 model.Add(z[key][k] <= z[key][k + 1])
-            amount = slack_term(slack, model, ('ngap' if key == 'night' else 'dgap', doc), g)
+            # 下げるのは1日まで、1日より下にはしない（連日の当直にならないように）
+            amount = slack_term(slack, model, ('ngap' if key == 'night' else 'dgap', doc),
+                                max(0, min(SHORTAGE_PLAN_GAP_STEP, g - SHORTAGE_PLAN_GAP_FLOOR)))
             model.Add(amount == sum(z[key].values()) if z[key] else amount == 0)
         fixed_days = set(absolute_req_days[doc]) | {d for d, s in absolute_req_specific[doc]}
         worked, night, day = {}, {}, {}
@@ -3490,6 +3492,8 @@ def show_input_errors(messages):
 # ==========================================
 SHORTAGE_PLAN_MAX_MISSING = 5   # 案B：空き枠がこの数以下のときだけ計算する
 SHORTAGE_PLAN_TOTAL_STEP = 1    # 案A・案B：月上限を上げる提案は、1人1回まで（1人の先生に当直が偏らないように）
+SHORTAGE_PLAN_GAP_STEP = 1      # 案A・案B：間隔下限を下げる提案は、1人1日まで
+SHORTAGE_PLAN_GAP_FLOOR = 1     # 案A・案B：間隔下限は1日より下げない（0日＝連日の当直になるため）
 
 
 def solve_shortage_plan(doctors, days, daily_active_shifts, required_count, add_constraints, hint_value, now_of, slot_label, missing_before):
@@ -3663,12 +3667,19 @@ def find_shortage_hints(missing, assigned, ctx):
                 key = 'night' if (kind == 'night' and okind == 'night') else 'day'
                 if key not in near or diff < near[key][0]:
                     near[key] = (diff, odt, okind)
+            gap_too_far = False
             for key, (diff, odt, okind) in near.items():
                 label = '宿⇔宿 間隔下限' if key == 'night' else '宿⇔日・日⇔日 間隔下限'
                 now = ng_ if key == 'night' else dg_
                 word = '宿直' if okind == 'night' else '日直'
+                if diff - 1 < max(now - SHORTAGE_PLAN_GAP_STEP, SHORTAGE_PLAN_GAP_FLOOR):
+                    gap_too_far = True   # 2日以上下げる・連日になる提案はしない
+                    continue
                 changes.append((label, now, diff - 1,
                                 f'{odt.month}/{odt.day}の{word}と{diff}日しかあいていない（{label} {now}日）'))
+            if gap_too_far:
+                rest['前後の当直と近すぎる'] = rest.get('前後の当直と近すぎる', 0) + 1
+                continue
             if len(changes) == 1:
                 cands.append((doc, changes[0]))
             elif not changes:
