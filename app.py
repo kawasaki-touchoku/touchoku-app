@@ -3226,7 +3226,8 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
 
             # 月間上限
             all_vars = [x[(d, doc, s)] for d in days for s in daily_active_shifts[d]]
-            model.Add(sum(all_vars) <= total_cap(doc) + slack_term(slack, model, ('total', doc), num_days))
+            # 案Bで月上限を上げるのは1人1回まで（1人の先生に当直が偏らないように）
+            model.Add(sum(all_vars) <= total_cap(doc) + slack_term(slack, model, ('total', doc), SHORTAGE_PLAN_TOTAL_STEP))
             worked_all[doc] = all_vars
 
             # 休日上限
@@ -3488,6 +3489,7 @@ def show_input_errors(messages):
 # NG日・同じ日の当直・上限0回（グループの×など）は、変える候補にしない。
 # ==========================================
 SHORTAGE_PLAN_MAX_MISSING = 5   # 案B：空き枠がこの数以下のときだけ計算する
+SHORTAGE_PLAN_TOTAL_STEP = 1    # 案A・案B：月上限を上げる提案は、1人1回まで（1人の先生に当直が偏らないように）
 
 
 def solve_shortage_plan(doctors, days, daily_active_shifts, required_count, add_constraints, hint_value, now_of, slot_label, missing_before):
@@ -3538,7 +3540,7 @@ def solve_shortage_plan(doctors, days, daily_active_shifts, required_count, add_
         elif key[0] in ('ngap', 'dgap'):
             changes.append((key[1], name, now, now - amount))
         else:
-            changes.append((key[1], name, now, now + amount))
+            changes.append((key[1], name, now, now + amount))   # 月上限は +1 まで（SHORTAGE_PLAN_TOTAL_STEP）
     order = {doc: i for i, doc in enumerate(doctors)}
     changes.sort(key=lambda c: (order.get(c[0], 0), c[1]))
     left = [slot_label(d, s) for (d, s), var in sorted(dummies.items(), key=lambda kv: (kv[0][0], ALL_SHIFT_TYPES.index(kv[0][1])))
@@ -3638,6 +3640,10 @@ def find_shortage_hints(missing, assigned, ctx):
                     changes.append((col, eff, n + 1, f'{col}（{eff}回）に達している'))
             tcap = ctx['total_cap'](doc)
             if len(items) >= tcap:
+                if len(items) + 1 > tcap + SHORTAGE_PLAN_TOTAL_STEP:
+                    # 月上限を2回以上上げないと入れない先生は、候補にしない（1人に偏らないように）
+                    rest['月上限を2回以上上げる必要がある'] = rest.get('月上限を2回以上上げる必要がある', 0) + 1
+                    continue
                 changes.append(('月上限', tcap, len(items) + 1, f'月上限（{tcap}回）に達している'))
             if ctx['is_holiday'](d):
                 n = sum(1 for d2, _ in items if ctx['is_holiday'](d2))
@@ -7096,7 +7102,8 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
 
             # 月間上限
             all_vars = [x[(d, doc, s)] for d in days for s in daily_active_shifts[d]]
-            model.Add(sum(all_vars) <= total_cap(doc) + slack_term(slack, model, ('total', doc), num_days))
+            # 案Bで月上限を上げるのは1人1回まで（1人の先生に当直が偏らないように）
+            model.Add(sum(all_vars) <= total_cap(doc) + slack_term(slack, model, ('total', doc), SHORTAGE_PLAN_TOTAL_STEP))
             worked_all[doc] = all_vars
 
             # 休日上限
