@@ -3727,22 +3727,53 @@ def remote_spreadsheet():
     return client.open_by_url(st.secrets["ng_sheet_url"])
 
 
-def remote_worksheet(name):
-    """シートがなければ見出し付きで作る。"""
+# ==========================================
+# 🛠 開発者用：本番とは別のシート（同じスプレッドシートの中の「dev_」で始まる非表示のシート）を使う
+# 入口は画面のいちばん下の小さな「ver.」の文字。開発者用パスワード（secrets の dev_password）で入る。
+# 開発者用のあいだは、途中保存・続きから・年間の回数・NG日の受付などの読み書きが、すべて dev_ のシートになる。
+# ==========================================
+DEV_SHEET_PREFIX = "dev_"
+APP_VERSION = "2026.12"
+
+
+def dev_mode_on():
+    try:
+        return bool(st.session_state.get("dev_mode"))
+    except Exception:
+        return False
+
+
+def remote_sheet_title(name):
+    """実際に読み書きするシートの名前（開発者用のときは dev_ を付ける）。"""
+    return DEV_SHEET_PREFIX + name if dev_mode_on() else name
+
+
+def remote_worksheet(name, title=None):
+    """シートがなければ見出し付きで作る。title：実際のシート名（省略すると、本番か開発者用かで決める）。"""
     import gspread
     sh = remote_spreadsheet()
+    title = title or remote_sheet_title(name)
     try:
-        return sh.worksheet(name)
+        return sh.worksheet(title)
     except gspread.WorksheetNotFound:
-        ws = sh.add_worksheet(title=name, rows=200, cols=len(REMOTE_SHEETS[name]))
+        ws = sh.add_worksheet(title=title, rows=200, cols=len(REMOTE_SHEETS[name]))
         ws.update(values=[REMOTE_SHEETS[name]], range_name="A1", value_input_option="RAW")
+        if title.startswith(DEV_SHEET_PREFIX):
+            try:
+                ws.hide()   # 開発者用のシートは、ふだんは見えないようにする
+            except Exception:
+                pass
         return ws
 
 
-@st.cache_data(ttl=20, show_spinner=False)
 def remote_read(name):
     """シートの中身を辞書のリストで返す。数字に変換されないよう、すべて文字列のまま読む。"""
-    values = remote_worksheet(name).get_all_values()
+    return _remote_read_title(remote_sheet_title(name), name)
+
+
+@st.cache_data(ttl=20, show_spinner=False)
+def _remote_read_title(title, name):
+    values = remote_worksheet(name, title).get_all_values()
     if not values:
         return []
     header = values[0]
@@ -3754,7 +3785,99 @@ def remote_read(name):
 
 
 def remote_clear_cache():
-    remote_read.clear()
+    _remote_read_title.clear()
+
+
+def dev_copy_from_production():
+    """本番のシートの中身を、開発者用のシートに写す（本番は読むだけ）。写したシートの数を返す。"""
+    import gspread
+    sh = remote_spreadsheet()
+    n = 0
+    for name in REMOTE_SHEETS:
+        try:
+            src = sh.worksheet(name).get_all_values()
+        except gspread.WorksheetNotFound:
+            continue
+        ws = remote_worksheet(name, DEV_SHEET_PREFIX + name)
+        ws.clear()
+        if src:
+            ws.resize(rows=len(src) + 20, cols=max(len(REMOTE_SHEETS[name]), max(len(r) for r in src)))
+            ws.update(values=src, range_name="A1", value_input_option="RAW")
+        n += 1
+    remote_clear_cache()
+    return n
+
+
+def dev_clear_sheets():
+    """開発者用のシートを空にする（見出しだけ残す）。本番のシートには触れない。"""
+    import gspread
+    sh = remote_spreadsheet()
+    for name in REMOTE_SHEETS:
+        try:
+            ws = sh.worksheet(DEV_SHEET_PREFIX + name)
+        except gspread.WorksheetNotFound:
+            continue
+        ws.clear()
+        ws.update(values=[REMOTE_SHEETS[name]], range_name="A1", value_input_option="RAW")
+    remote_clear_cache()
+
+
+DEV_CSS = """<style>
+.st-key-dev_entry button{background:none !important;border:none !important;box-shadow:none !important;color:#adb5bd !important;
+  font-size:11px !important;padding:0 4px !important;min-height:0 !important;}
+.st-key-dev_entry{margin-top:28px;border-top:1px solid #eee;padding-top:4px;}
+.dev-band{background:repeating-linear-gradient(135deg,#5f3dc4 0 14px,#6741d9 14px 28px);color:#fff;border-radius:8px;padding:8px 14px;
+  margin:6px 0 8px;font-weight:800;line-height:1.6}
+.dev-band small{font-weight:500;opacity:.92}
+</style>"""
+
+
+def dev_entry_footer():
+    """画面のいちばん下の小さな「ver.」。押すと開発者用パスワードの欄が出る。"""
+    st.markdown(DEV_CSS, unsafe_allow_html=True)
+    with st.container(key="dev_entry"):
+        if st.button(f"ver. {APP_VERSION}", key="dev_entry_btn"):
+            st.session_state["dev_entry_open"] = not st.session_state.get("dev_entry_open")
+        if st.session_state.get("dev_entry_open") and not dev_mode_on():
+            dev_password = remote_secret("dev_password")
+            if not dev_password:
+                st.caption("開発者用パスワード（dev_password）が設定されていません。")
+                return
+            pw = st.text_input("開発者用のパスワード", type="password", key="dev_pw")
+            if pw:
+                if pw == str(dev_password):
+                    st.session_state["dev_mode"] = True
+                    st.session_state["dev_entry_open"] = False
+                    remote_clear_cache()
+                    st.rerun()
+                else:
+                    st.error("パスワードが違います。")
+
+
+def dev_mode_banner():
+    """開発者用のあいだ、画面の上に紫の帯と開発者用のメニューを出す。"""
+    if not dev_mode_on():
+        return
+    st.markdown(DEV_CSS + "<div class='dev-band'>🛠 開発者用 <small>途中保存・続きから・年間の回数・NG日の受付などは、"
+                "すべて本番とは別の場所（開発者用のシート）を使います。本番の保存には書き込みません。</small></div>",
+                unsafe_allow_html=True)
+    c1, c2, c3 = st.columns([2.2, 1.4, 1])
+    if c1.button("📥 本番の保存を開発者用にコピー（本番は読むだけ）", key="dev_copy_btn", use_container_width=True):
+        try:
+            n = dev_copy_from_production()
+            st.success(f"本番の{n}つのシートを、開発者用に写しました。「📂 前回の作業の続きから始める」で、本番と同じ状態から試せます。")
+        except Exception as e:
+            st.error(f"写せませんでした：{e}")
+    if c2.button("🧹 開発者用の保存を空にする", key="dev_clear_btn", use_container_width=True):
+        try:
+            dev_clear_sheets()
+            st.success("開発者用のシートを空にしました（本番はそのままです）。")
+        except Exception as e:
+            st.error(f"空にできませんでした：{e}")
+    if c3.button("↩ 本番にもどる", key="dev_exit_btn", use_container_width=True):
+        st.session_state["dev_mode"] = False
+        remote_clear_cache()
+        st.rerun()
 
 
 def remote_append(name, row):
@@ -9495,6 +9618,7 @@ if _mode == "period":
     st.stop()
 
 st.title("当直作成アプリ")
+dev_mode_banner()   # 🛠 開発者用のときだけ、紫の帯を出す
 st.caption("年月・勤務条件・NG日を入力して、当直案を作成します。")
 st.markdown(MANUAL_LINK_HTML, unsafe_allow_html=True)   # 使い方は別のタブで開く（アプリと並べて見ながら操作できる。入力中の内容は消えない）
 # 見出しの装飾。Streamlitの内部名に依存するため、将来のバージョンで効かなくなることがあるが、
@@ -10823,3 +10947,5 @@ if len(staff_df) > 0:
 
 else:
     st.warning("☝️ 表に先生の名前を入力するか、医師条件のファイルをアップロードしてください。")
+
+dev_entry_footer()   # 🛠 画面のいちばん下の小さな「ver.」（開発者用の入口）
