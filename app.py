@@ -2740,7 +2740,7 @@ def validate_staff_inputs(df, year, month):
     df = df[~blank].reset_index(drop=True)
     for name in df.loc[df['先生の名前'].duplicated(), '先生の名前'].unique():
         errors.append(f'先生の名前「{name}」が重複しています。')
-    df = mark_soft_slot_caps(df)   # 枠ごとの上限の空欄（できれば2回まで）を、2が入る前に覚えておく
+    df = mark_soft_slot_caps(df)   # 枠ごとの上限の空欄（できれば3回まで）を、2が入る前に覚えておく
     for col, default in NUMERIC_DEFAULTS.items():
         if col not in df:
             df[col] = default
@@ -3012,7 +3012,7 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
     max_shifts_total = {}
     max_hol_shifts_per_doc = {}
     max_shifts_per_type = {}
-    soft_caps = {}   # 枠ごとの上限が空欄の枠（できれば2回まで）
+    soft_caps = {}   # 枠ごとの上限が空欄の枠（できれば3回まで）
     group_caps = {}
 
     absolute_req_days = {doc: [] for doc in doctors}
@@ -3151,7 +3151,7 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
             # 枠ごとの上限
             for s_type in ALL_SHIFT_TYPES:
                 active_days = [d for d in days if s_type in daily_active_shifts[d]]
-                if not active_days or s_type in soft_caps[doc]:   # 空欄の枠は決まりにせず、目的の減点で「できれば2回まで」にする
+                if not active_days or s_type in soft_caps[doc]:   # 空欄の枠は決まりにせず、目的の減点で「できれば3回まで」にする
                     continue
                 worked = [x[(d, doc, s_type)] for d in active_days]
                 forced_vars = [x[(d, doc, s_type)] for d in active_days if (d, s_type) in absolute_req_specific[doc] or d in absolute_req_days[doc]]
@@ -3247,7 +3247,7 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
 
     # グループの設定で△（できれば入れない）の枠は、入れるたびに減点する（人が足りないときだけ入る）
     objective_terms += group_avoid_terms(doctors, days, daily_active_shifts, shifts, staff_df)
-    # 枠ごとの上限が空欄の枠は、できれば2回まで（1つの枠に偏らないように）
+    # 枠ごとの上限が空欄の枠は、できれば3回まで（1つの枠に偏らないように）
     objective_terms += soft_cap_terms(model, doctors, days, daily_active_shifts, shifts, soft_caps)
     objective_terms += slot_repeat_terms(model, doctors, days, daily_active_shifts, shifts)   # なるべくいろいろな枠に
     # 回数の勾配：枠に余裕があるとき、グループごとに回数を多め・少なめにする（対象外のグループは入れない）
@@ -3325,7 +3325,7 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
             missing_score = sum((probe_w + probe_rng.randint(0, 9)) * var for var in dummies.values())
         excess_bound = len(r_excess) * len(doctors)
         relax_model.Minimize(missing_score * (excess_bound + 1) + sum(r_excess))
-        # 枠ごとの上限が空欄の枠（できれば2回まで）の、3回目以上の分（2段目で減らす）
+        # 枠ごとの上限が空欄の枠（できれば3回まで）の、4回目以上の分（2段目で減らす）
         relax_soft_terms = soft_cap_terms(relax_model, doctors, days, daily_active_shifts, r_shifts, soft_caps)
 
         relax_solver = cp_model.CpSolver()
@@ -4639,7 +4639,7 @@ STAFF_EDIT_HEIGHT = 420      # ③の入力用の表の高さ（行を広げて�
 
 def staff_column_specs():
     """{列名: (表に出す名前, 幅px, 種類, 説明)}"""
-    cap = "を担当する月間の上限です。空欄なら、できるだけ2回まで（ほかの先生で埋まらないときだけ3回以上も担当します）。確定当直がある場合は、超えることがあります。"
+    cap = "を担当する月間の上限です。空欄なら、できるだけ3回まで（ほかの先生で埋まらないときだけ4回以上も担当します）。確定当直がある場合は、超えることがあります。"
     specs = {
         "先生の名前": ("名前", 72, "text", "先生の名前です。ほかの先生と重ならない表記にしてください。"),
         "備考（メモ・説明など自由記入）": ("備考", 110, "text",
@@ -4748,7 +4748,7 @@ def staff_legend_text():
     return ("列名の意味：優先度＝希望優先度　宿⇔宿＝宿直と宿直の間に空ける日数（宿⇔宿 間隔下限）　宿⇔日・日⇔日＝日直がからむ勤務（日直→宿直・宿直→日直・日直→日直）の間に空ける日数（宿⇔日・日⇔日 間隔下限）　"
             "月下限＝月の回数の目標（できるだけ確保）　"
             "月上限＝月の回数の上限　休日上限＝休日の回数の上限　宿直上限・日直上限＝A・B・外来を合わせた上限　"
-            "A宿上限〜外日上限＝各枠（A宿直・B宿直・外来宿直・A日直・B日直・外来日直）の月の上限（空欄はできるだけ2回まで）　"
+            "A宿上限〜外日上限＝各枠（A宿直・B宿直・外来宿直・A日直・B日直・外来日直）の月の上限（空欄はできるだけ3回まで）　"
             "病棟/外来 多め・宿直/日直 多め・平日/休日 多め＝その種類の当直を、できれば多めに入れる（月の回数は増えない）")
 
 
@@ -4821,7 +4821,7 @@ def slot_cap_columns(columns):
 
 
 def slot_cap_values(df):
-    """枠ごとの上限に値が入っている先生と値。[(名前, 列の表示名, 値)]（空欄は「できれば2回まで」で、値ではないので数えない）。"""
+    """枠ごとの上限に値が入っている先生と値。[(名前, 列の表示名, 値)]（空欄は「できれば3回まで」で、値ではないので数えない）。"""
     specs = staff_column_specs()
     names = list(df.index) if "先生の名前" not in df.columns else list(df["先生の名前"])
     found = []
@@ -4907,7 +4907,7 @@ def slot_cap_switch(base, locked=False):
         st.toggle(f"🟪 {SLOT_CAP_LABEL}の列も出す", key=SLOT_CAP_SHOW_KEY, disabled=locked,
                   on_change=_slot_cap_switch_changed, args=(base,))
         st.caption("通常はなくても大丈夫なことが多いです（担当する枠はグループの設定で決めます）。"
-                   "空欄のときは、1つの枠はできるだけ月2回までにします（ほかの先生で埋まらないときだけ3回以上も担当します）。"
+                   "空欄のときは、1つの枠はできるだけ月3回までにします（ほかの先生で埋まらないときだけ4回以上も担当します）。"
                    "また、月に何回か入る先生は、なるべく別々の枠（例：A宿直とB宿直、A日直と外来日直）に分かれるようにします（多め希望などのほうが先です）。"
                    "先生ごとに、各枠の上限をより個別に決めたいとき（例：外来宿直は月1回まで）に使ってください。")
         if locked:
@@ -6479,7 +6479,7 @@ def doctor_capacity(row):
     """
     total = _cap_num(row.get("月上限"), 0)
     hol = _cap_num(row.get("休日上限"), 0)
-    soft = soft_cap_slots(row)   # 空欄の枠（できれば2回まで）は、足りないときは3回目以上も入るので、枠の上限では頭打ちにしない
+    soft = soft_cap_slots(row)   # 空欄の枠（できれば3回まで）は、足りないときは4回目以上も入るので、枠の上限では頭打ちにしない
     per = {s: (total if s in soft else _cap_num(row.get(s + "上限"), 0)) for s in ALL_SHIFT_TYPES}
     g_night = _cap_num(row.get("宿直上限"))
     g_day = _cap_num(row.get("日直上限"))
@@ -6790,7 +6790,7 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
     max_shifts_total = {}
     max_hol_shifts_per_doc = {}
     max_shifts_per_type = {}
-    soft_caps = {}   # 枠ごとの上限が空欄の枠（できれば2回まで）
+    soft_caps = {}   # 枠ごとの上限が空欄の枠（できれば3回まで）
     group_caps = {}
 
     absolute_req_days = {doc: [] for doc in doctors}
@@ -6929,7 +6929,7 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
             # 枠ごとの上限
             for s_type in ALL_SHIFT_TYPES:
                 active_days = [d for d in days if s_type in daily_active_shifts[d]]
-                if not active_days or s_type in soft_caps[doc]:   # 空欄の枠は決まりにせず、目的の減点で「できれば2回まで」にする
+                if not active_days or s_type in soft_caps[doc]:   # 空欄の枠は決まりにせず、目的の減点で「できれば3回まで」にする
                     continue
                 worked = [x[(d, doc, s_type)] for d in active_days]
                 forced_vars = [x[(d, doc, s_type)] for d in active_days if (d, s_type) in absolute_req_specific[doc] or d in absolute_req_days[doc]]
@@ -7025,7 +7025,7 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
 
     # グループの設定で△（できれば入れない）の枠は、入れるたびに減点する（人が足りないときだけ入る）
     objective_terms += group_avoid_terms(doctors, days, daily_active_shifts, shifts, staff_df)
-    # 枠ごとの上限が空欄の枠は、できれば2回まで（1つの枠に偏らないように）
+    # 枠ごとの上限が空欄の枠は、できれば3回まで（1つの枠に偏らないように）
     objective_terms += soft_cap_terms(model, doctors, days, daily_active_shifts, shifts, soft_caps)
     objective_terms += slot_repeat_terms(model, doctors, days, daily_active_shifts, shifts)   # なるべくいろいろな枠に
     # 回数の勾配：枠に余裕があるとき、グループごとに回数を多め・少なめにする（対象外のグループは入れない）
@@ -7103,7 +7103,7 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
             missing_score = sum((probe_w + probe_rng.randint(0, 9)) * var for var in dummies.values())
         excess_bound = len(r_excess) * len(doctors)
         relax_model.Minimize(missing_score * (excess_bound + 1) + sum(r_excess))
-        # 枠ごとの上限が空欄の枠（できれば2回まで）の、3回目以上の分（2段目で減らす）
+        # 枠ごとの上限が空欄の枠（できれば3回まで）の、4回目以上の分（2段目で減らす）
         relax_soft_terms = soft_cap_terms(relax_model, doctors, days, daily_active_shifts, r_shifts, soft_caps)
 
         relax_solver = cp_model.CpSolver()
@@ -7170,7 +7170,7 @@ def period_validate_staff_inputs(df, P):
     df = df[~blank].reset_index(drop=True)
     for name in df.loc[df['先生の名前'].duplicated(), '先生の名前'].unique():
         errors.append(f'先生の名前「{name}」が重複しています。')
-    df = mark_soft_slot_caps(df)   # 枠ごとの上限の空欄（できれば2回まで）を、2が入る前に覚えておく
+    df = mark_soft_slot_caps(df)   # 枠ごとの上限の空欄（できれば3回まで）を、2が入る前に覚えておく
     for col, default in NUMERIC_DEFAULTS.items():
         if col not in df:
             df[col] = default
@@ -7641,10 +7641,10 @@ def doc_pref_terms(model, doctors, days, daily_active_shifts, shifts, staff_df, 
     return terms
 
 
-# 枠ごとの上限（A宿上限〜外日上限）が空欄の枠は「できれば2回まで」（どうしても足りないときだけ3回目以上も入れる）
+# 枠ごとの上限（A宿上限〜外日上限）が空欄の枠は「できれば3回まで」（どうしても足りないときだけ4回目以上も入れる）
 SLOT_CAP_SOFT_COLUMN = "_枠ごとの上限が空欄"   # 計算用の列（表には出さない）。空欄だった枠の名前をカンマ区切りで入れる
-SLOT_CAP_SOFT_LIMIT = 2
-SLOT_CAP_SOFT_PENALTY = 4000   # 2回を超えた1回ごとの減点（空き枠・月下限より弱く、グループの△・休日の偏り・ふつうの希望日より強い）
+SLOT_CAP_SOFT_LIMIT = 3
+SLOT_CAP_SOFT_PENALTY = 4000   # 3回を超えた1回ごとの減点（空き枠・月下限より弱く、グループの△・休日の偏り・ふつうの希望日より強い）
 
 
 def mark_soft_slot_caps(df):
@@ -7660,7 +7660,7 @@ def mark_soft_slot_caps(df):
 
 
 def soft_cap_slots(row):
-    """その先生の「枠ごとの上限が空欄（できれば2回まで）」の枠。"""
+    """その先生の「枠ごとの上限が空欄（できれば3回まで）」の枠。"""
     return {x for x in clean_text(row.get(SLOT_CAP_SOFT_COLUMN, "")).split(",") if x in ALL_SHIFT_TYPES}
 
 
@@ -7668,7 +7668,7 @@ def relax_soft_cap_pass(model, solver, status, r_shifts, missing_score, r_excess
     """
     空き枠が残るときの計算の2段目。
     1段目で決まった空き枠の数（と、設定より多く入れた人数）は増やさずに、
-    枠ごとの上限が空欄の枠の3回目以上を、できるだけ減らす（ほかの先生で埋まらない分だけ3回目以上が残る）。
+    枠ごとの上限が空欄の枠の4回目以上を、できるだけ減らす（ほかの先生で埋まらない分だけ4回目以上が残る）。
     うまくいかないときは、1段目の答えをそのまま使う。
     """
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE) or not soft_terms:
@@ -7690,7 +7690,7 @@ def relax_soft_cap_pass(model, solver, status, r_shifts, missing_score, r_excess
 
 
 def soft_cap_terms(model, doctors, days, daily_active_shifts, shifts, soft_caps):
-    """枠ごとの上限が空欄の枠：2回を超えた分を減点する（入れないと空き枠が出るときだけ、3回目以上が入る）。"""
+    """枠ごとの上限が空欄の枠：3回を超えた分を減点する（入れないと空き枠が出るときだけ、4回目以上が入る）。"""
     terms = []
     for doc in doctors:
         for s in soft_caps.get(doc, ()):
@@ -9326,7 +9326,7 @@ def manual_page():
                         "「回数（余裕があるとき）」で、枠に余裕がある月に、グループごとに回数を多め・少なめにできます（対象外のグループは差をつけません）。",
                         "<b>多め希望</b>：「病棟/外来 多め」「宿直/日直 多め」「平日/休日 多め」で、できれば多めに入れたい種類を選べます（月の回数は増えず、種類の割合を寄せるだけ）。",
                         "灰色の列（💬 先生からのコメント・📊 年間（1か月あたり））は見るだけで、直せません。",
-                        "<b>枠ごとの上限（A宿・B宿・外宿・A日・B日・外日）</b>の列は、ふだんは出しません（担当する枠はグループで決めます）。空欄のときは、1つの枠はできるだけ月2回までにします。各枠の上限を先生ごとに個別に決めたいときは、表の下の紫のスイッチで出します。値が入っている先生がいると、自動で出して黄色で知らせます。いらないときは、紫の枠の「🧹 枠ごとの上限を全員分空欄にする」で全員分を一度に消せます。",
+                        "<b>枠ごとの上限（A宿・B宿・外宿・A日・B日・外日）</b>の列は、ふだんは出しません（担当する枠はグループで決めます）。空欄のときは、1つの枠はできるだけ月3回までにします。各枠の上限を先生ごとに個別に決めたいときは、表の下の紫のスイッチで出します。値が入っている先生がいると、自動で出して黄色で知らせます。いらないときは、紫の枠の「🧹 枠ごとの上限を全員分空欄にする」で全員分を一度に消せます。",
                         "グループ内でほかの先生と違う設定（休日上限・勤務間隔・枠ごとの上限）があると、表の下に黄色の欄で知らせます。わざとならそのままで大丈夫です。"])
             + _ug_step(4, "当直の枠は足りそう？（目安）", "", ["赤い棒（足りない枠）がないかを確認します。条件を直すと、すぐに変わります。"])
             + _ug_band("📊 年間の当直回数", tag="任意")
@@ -9979,7 +9979,7 @@ with staff_box_cond:
 | 月上限 | 日直と宿直を合わせた月間の上限です。 |
 | 休日上限 | 土日祝日と「休日にする」にした日に担当する、日直と宿直の合計上限です。 |
 | 宿直上限・日直上限 | A・B・外来を合わせた宿直（日直）の月間の上限です。空欄なら制限しません。 |
-| 各枠の上限（A宿上限〜外日上限） | A宿直など、それぞれの枠を担当する月間の上限です。空欄なら、できるだけ2回まで（ほかの先生で埋まらないときだけ3回以上も担当します）。表では「A宿上限」「外日上限」のように短く表示します。 |
+| 各枠の上限（A宿上限〜外日上限） | A宿直など、それぞれの枠を担当する月間の上限です。空欄なら、できるだけ3回まで（ほかの先生で埋まらないときだけ4回以上も担当します）。表では「A宿上限」「外日上限」のように短く表示します。 |
 
 1つの枠を1回と数えます。確定当直で同じ日に日直と宿直を担当する場合は2回です。
 月下限は、月上限以下に設定してください。
