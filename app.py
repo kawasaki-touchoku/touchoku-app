@@ -1778,8 +1778,8 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
 .dm{border-collapse:collapse;font:12px system-ui,sans-serif;white-space:nowrap;background:#fff;color:#243247}
 .dm th,.dm td{border:1px solid #d8dde5;padding:0;text-align:center;height:26px}
 .dm thead th{background:#f3f5f8;font-weight:700;padding:2px 3px;min-width:30px}
-.dm .nm{position:sticky;left:0;background:#fff;text-align:left;padding:0 5px;font-weight:600;z-index:1;min-width:52px;white-space:nowrap}
-.dm thead .nm{background:#f3f5f8;z-index:2}
+.dm .nm{position:sticky;left:0;background:#fff;text-align:left;padding:0 5px;font-weight:600;z-index:3;min-width:52px;white-space:nowrap}
+.dm thead .nm{background:#f3f5f8;z-index:4}
 .dm .pmcol{padding:0 3px;color:#566174;font-size:11px;min-width:34px}
 .dm thead .pmcol{line-height:1.2}
 .dm td.hol{background:#fdf1f1}
@@ -2015,13 +2015,16 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
     hover_css = ("<style>"
                  # 行：上下の線（左端は名前のマス、右端は最後のマス）
                  ".dm tbody tr:hover td:not(.nm){position:relative}"
-                 f".dm tbody tr:hover td:not(.nm)::before{{{line}left:0;right:0;top:-1px;bottom:-1px;border-top:2px solid {C};border-bottom:2px solid {C}}}"
-                 f".dm tbody tr:hover td:last-child::before{{border-right:2px solid {C}}}"
+                 # 線はマスの境目（1px）にもかかるように少しはみ出させ、マスの赤い枠などより手前（z-index）に描く。名前の列（左に固定）はさらに手前
+                 f".dm tbody tr:hover td:not(.nm)::before{{{line}left:-3px;right:-3px;top:-1px;bottom:-1px;z-index:1;border-top:2px solid {C};border-bottom:2px solid {C}}}"
+                 f".dm tbody tr:hover td:last-child::before{{right:-1px;border-right:2px solid {C}}}"
+                 # グループの列は、長い名前を「…」で切るために外にはみ出す線が切れるので、少しだけはみ出しを許す
+                 ".dm tbody tr:hover td.gp{overflow:clip;overflow-clip-margin:3px}"
                  f".dm tbody tr:hover td.nm{{background-color:#ffe08a !important;box-shadow:inset 2px 0 0 {C},inset 0 2px 0 {C},inset 0 -2px 0 {C}}}"
                  # 列：左右の線（上端は日付の見出し、下端は最後の行）
                  + "".join(
                      f".dm:has(.c{d}:hover) td.c{d}{{position:relative}}"
-                     f".dm:has(.c{d}:hover) td.c{d}::before{{{line}top:0;bottom:0;left:-1px;right:-1px;border-left:2px solid {C};border-right:2px solid {C}}}"
+                     f".dm:has(.c{d}:hover) td.c{d}::before{{{line}top:-1px;bottom:-1px;left:-1px;right:-1px;z-index:1;border-left:2px solid {C};border-right:2px solid {C}}}"
                      f".dm:has(.c{d}:hover) tbody tr:last-child td.c{d}::before{{border-bottom:2px solid {C}}}"
                      f".dm:has(.c{d}:hover) th.c{d}{{background-color:#ffe08a !important;box-shadow:inset 2px 0 0 {C},inset -2px 0 0 {C},inset 0 2px 0 {C}}}"
                      for d in (info['day'] for info in days))
