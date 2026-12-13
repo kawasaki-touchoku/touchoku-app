@@ -3832,6 +3832,26 @@ DEV_CSS = """<style>
 </style>"""
 
 
+# 開発者用のときだけ出す飾り。置き場所は変えず、色と飾りだけを足す（押すじゃまをしないよう pointer-events:none）
+DEV_FRAME_HTML = """<style>
+html body [data-testid="stHeader"]{background:repeating-linear-gradient(135deg,#5f3dc4 0 16px,#6741d9 16px 32px) !important;
+  border-bottom-color:#d0bfff !important}
+html body [data-testid="stHeader"]::after{content:"🛠 開発者用";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  color:#fff;font-weight:800;font-size:.95rem;letter-spacing:.05em;pointer-events:none;white-space:nowrap}
+html body .st-key-create_bar{background:repeating-linear-gradient(135deg,#5f3dc4 0 16px,#6741d9 16px 32px) !important;
+  border-top-color:#d0bfff !important}
+.dev-frame{position:fixed;inset:0;border:6px solid #7048e8;pointer-events:none;z-index:1000003}
+.dev-tag{position:fixed;z-index:1000004;pointer-events:none;background:#7048e8;color:#fff;font-weight:800;border-radius:999px;
+  box-shadow:0 2px 8px rgba(0,0,0,.25);white-space:nowrap}
+.dev-tag.top{top:4.4rem;right:1.2rem;font-size:.82rem;padding:3px 12px}
+.dev-tag.bottom{bottom:76px;left:50%;transform:translateX(-50%);font-size:.75rem;padding:2px 12px;opacity:.95}
+@media (max-width: 640px){ html body [data-testid="stHeader"]::after{content:"🛠";left:auto;right:3.2rem;transform:translateY(-50%)} }
+</style>
+<div class="dev-frame"></div>
+<div class="dev-tag top">🛠 開発者用</div>
+<div class="dev-tag bottom">🛠 開発者用・本番の保存には書き込みません</div>"""
+
+
 def dev_entry_footer():
     """画面のいちばん下の小さな「ver.」。押すと開発者用パスワードの欄が出る。"""
     st.markdown(DEV_CSS, unsafe_allow_html=True)
@@ -3858,6 +3878,7 @@ def dev_mode_banner():
     """開発者用のあいだ、画面の上に紫の帯と開発者用のメニューを出す。"""
     if not dev_mode_on():
         return
+    st.markdown(DEV_FRAME_HTML, unsafe_allow_html=True)   # 画面のまわりの紫の枠・上下の帯の色・札（ページのどこにいても開発者用と分かる）
     st.markdown(DEV_CSS + "<div class='dev-band'>🛠 開発者用 <small>途中保存・続きから・年間の回数・NG日の受付などは、"
                 "すべて本番とは別の場所（開発者用のシート）を使います。本番の保存には書き込みません。</small></div>",
                 unsafe_allow_html=True)
