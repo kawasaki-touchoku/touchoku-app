@@ -2021,7 +2021,8 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
                  # グループの列は、長い名前を「…」で切るために外にはみ出す線が切れるので、少しだけはみ出しを許す
                  ".dm tbody tr:hover td.gp{overflow:clip;overflow-clip-margin:3px}"
                  # 名前のマスも、ほかのマスと同じ位置（境目の線の上）に線を描く（内側に描くと1px段差ができるため）
-                 f".dm tbody tr:hover td.nm{{background-color:#ffe08a !important}}"
+                 # 名前の列は左に固定（重なりの順番つき）なので、下の行の名前のマスに線の下側が隠れないよう、カーソルのある行だけ手前に出す
+                 f".dm tbody tr:hover td.nm{{background-color:#ffe08a !important;z-index:4}}"
                  f".dm tbody tr:hover td.nm::before{{{line}left:-1px;right:-1px;top:-1px;bottom:-1px;z-index:1;border:2px solid {C};border-right:none}}"
                  # 列：左右の線（上端は日付の見出し、下端は最後の行）
                  + "".join(
