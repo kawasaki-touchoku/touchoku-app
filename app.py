@@ -2020,13 +2020,16 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
                  f".dm tbody tr:hover td:last-child::before{{right:-1px;border-right:2px solid {C}}}"
                  # グループの列は、長い名前を「…」で切るために外にはみ出す線が切れるので、少しだけはみ出しを許す
                  ".dm tbody tr:hover td.gp{overflow:clip;overflow-clip-margin:3px}"
-                 f".dm tbody tr:hover td.nm{{background-color:#ffe08a !important;box-shadow:inset 2px 0 0 {C},inset 0 2px 0 {C},inset 0 -2px 0 {C}}}"
+                 # 名前のマスも、ほかのマスと同じ位置（境目の線の上）に線を描く（内側に描くと1px段差ができるため）
+                 f".dm tbody tr:hover td.nm{{background-color:#ffe08a !important}}"
+                 f".dm tbody tr:hover td.nm::before{{{line}left:-1px;right:-1px;top:-1px;bottom:-1px;z-index:1;border:2px solid {C};border-right:none}}"
                  # 列：左右の線（上端は日付の見出し、下端は最後の行）
                  + "".join(
                      f".dm:has(.c{d}:hover) td.c{d}{{position:relative}}"
                      f".dm:has(.c{d}:hover) td.c{d}::before{{{line}top:-1px;bottom:-1px;left:-1px;right:-1px;z-index:1;border-left:2px solid {C};border-right:2px solid {C}}}"
                      f".dm:has(.c{d}:hover) tbody tr:last-child td.c{d}::before{{border-bottom:2px solid {C}}}"
-                     f".dm:has(.c{d}:hover) th.c{d}{{background-color:#ffe08a !important;box-shadow:inset 2px 0 0 {C},inset -2px 0 0 {C},inset 0 2px 0 {C}}}"
+                     f".dm:has(.c{d}:hover) th.c{d}{{background-color:#ffe08a !important;position:relative}}"
+                     f".dm:has(.c{d}:hover) th.c{d}::before{{{line}left:-1px;right:-1px;top:-1px;bottom:-1px;z-index:1;border:2px solid {C};border-bottom:none}}"
                      for d in (info['day'] for info in days))
                  # カーソルのあるマス：4辺を太めに囲む
                  + f".dm tbody td:hover{{outline:3px solid {C};outline-offset:-2px}}"
