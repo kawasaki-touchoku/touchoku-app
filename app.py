@@ -5165,6 +5165,159 @@ def staff_readonly_table(staff_df, comments=None):
     st.markdown("<a class='ro-link' href='#sec-cond' target='_self'>⬇ ③で医師条件を直す</a>", unsafe_allow_html=True)
 
 
+# ==========================================
+# 📋 条件をほかの先生に写す（③ 医師条件の表のすぐ上）
+# できあがった先生の条件を、何人かの先生にまとめて写す。名前・備考・NG日・希望日・コメントは写さない。
+# ==========================================
+STAFF_COPY_ITEMS = [   # (表示名, 列, 最初からチェックを入れるか)
+    ("月の回数（月下限・月上限）", ["月下限", "月上限"], True),
+    ("休日上限", ["休日上限"], True),
+    ("宿直上限・日直上限", list(GROUP_CAP_COLUMNS), True),
+    ("枠ごとの上限（A宿〜外日）", [s + "上限" for s in ALL_SHIFT_TYPES], True),
+    ("勤務間隔（宿⇔宿・宿⇔日）", ["宿⇔宿 間隔下限", DAY_GAP_COLUMN], True),
+    ("グループ", ["グループ"], False),
+    ("翌日PM duty", ["翌日PM duty"], False),
+    ("平日/休日などの多め希望", list(DOC_PREF_COLUMNS), False),
+]
+
+
+def _copy_value_text(v):
+    """表の値を比べる・見せるための文字（5 と 5.0 は同じ。空欄は「空欄」）。"""
+    t = clean_text(v)
+    if t.lower() in ("", "nan", "none", "<na>"):
+        return ""
+    try:
+        f = float(t)
+        return str(int(f)) if f == int(f) else str(f)
+    except ValueError:
+        return t
+
+
+def _copy_label(col):
+    return {"宿⇔宿 間隔下限": "宿⇔宿 間隔下限", DAY_GAP_COLUMN: "宿⇔日 間隔下限"}.get(col, staff_column_specs().get(col, (col,))[0])
+
+
+def staff_copy_plan(df, src, targets, cols):
+    """写すと変わるところ：{先生: [(列, 今, 写したあと)]}。"""
+    names = [clean_text(n) for n in df["先生の名前"].tolist()]
+    if src not in names:
+        return {}
+    src_row = df.iloc[names.index(src)]
+    plan = {}
+    for t in targets:
+        if t not in names or t == src:
+            continue
+        row = df.iloc[names.index(t)]
+        plan[t] = [(c, _copy_value_text(row.get(c)), _copy_value_text(src_row.get(c)))
+                   for c in cols if c in df.columns and _copy_value_text(row.get(c)) != _copy_value_text(src_row.get(c))]
+    return plan
+
+
+def _staff_copy_selected_cols(df):
+    return [c for i, (_, cols, _) in enumerate(STAFF_COPY_ITEMS) if st.session_state.get(f"copy_item_{i}") for c in cols if c in df.columns]
+
+
+def staff_copy_conditions(year, month):
+    """「○人の先生に写す」（ボタンのコールバック）。"""
+    csv_text = st.session_state.get("staff_current_csv")
+    if not csv_text:
+        st.session_state["staff_copy_message"] = ("error", "医師条件の表が読み込めませんでした。画面を開き直してください。")
+        return
+    df = parse_staff_csv(csv_text.encode("utf-8"))
+    src = st.session_state.get("copy_src")
+    targets = [t for t in (st.session_state.get("copy_targets") or []) if t != src]
+    cols = _staff_copy_selected_cols(df)
+    if not targets or not cols:
+        st.session_state["staff_copy_message"] = ("error", "写す先の先生と、写す項目を選んでください。")
+        return
+    names = [clean_text(n) for n in df["先生の名前"].tolist()]
+    plan = staff_copy_plan(df, src, targets, cols)
+    src_row = df.iloc[names.index(src)]
+    for c in cols:
+        df[c] = df[c].astype(object)
+    for t in plan:
+        i = names.index(t)
+        for c in cols:
+            df.iat[i, df.columns.get_loc(c)] = src_row.get(c)
+    changed = [t for t, ch in plan.items() if ch]
+    same = [t for t, ch in plan.items() if not ch]
+    msg = f"{src}先生の条件を、" + ("・".join(changed) + f"の{len(changed)}人に写しました" if changed else "写しましたが、変わった先生はいません")
+    if same:
+        msg += f"（{'・'.join(same)}は同じだったので変わりません）"
+    st.session_state["staff_copy_undo"] = csv_text          # 写す前の表（「写す前に戻す」で使う）
+    st.session_state["staff_copy_after"] = df.to_csv(index=False)
+    st.session_state["staff_copy_message"] = ("success", msg + "。")
+    st.session_state["copy_targets"] = []
+    _staff_apply_new_table(df, year, month, None)
+
+
+def staff_copy_undo(year, month):
+    """「写す前に戻す」（ボタンのコールバック）。"""
+    csv_text = st.session_state.pop("staff_copy_undo", None)
+    st.session_state.pop("staff_copy_after", None)
+    if csv_text:
+        _staff_apply_new_table(parse_staff_csv(csv_text.encode("utf-8")), year, month, None)
+        st.session_state["staff_copy_message"] = ("success", "写す前の条件に戻しました。")
+
+
+def staff_copy_ui(staff_df, year, month):
+    """③ 医師条件の表のすぐ上：「📋 条件をほかの先生に写す」。"""
+    names = [n for n in (clean_text(v) for v in staff_df["先生の名前"].tolist()) if n and n.lower() not in ("nan", "none")]
+    if len(names) < 2:
+        return
+    rows = {clean_text(r["先生の名前"]): r for _, r in staff_df.iterrows()}
+    gen = "\u200b" * st.session_state.get("staff_edit_gen", 0)
+    c_btn, c_undo = st.columns([1.3, 2.7])
+    with c_btn:
+        box = st.popover("📋 条件をほかの先生に写す" + gen, use_container_width=True) if hasattr(st, "popover") \
+            else st.expander("📋 条件をほかの先生に写す" + gen)
+    with box:
+        if st.session_state.get("copy_src") not in names:
+            st.session_state["copy_src"] = names[0]
+
+        def src_label(n):
+            r = rows.get(n, {})
+            def v(c):
+                return _copy_value_text(r.get(c)) if c in staff_df.columns else ""
+            bits = [f"月{v('月下限') or '?'}〜{v('月上限') or '?'}回", f"休日{v('休日上限') or '?'}回まで", f"宿⇔宿 {v('宿⇔宿 間隔下限') or '?'}日"]
+            if v("グループ"):
+                bits.append(v("グループ"))
+            return f"{n}（{'・'.join(bits)}）"
+        src = st.selectbox("写すもとの先生", names, key="copy_src", format_func=src_label)
+        st.session_state["copy_targets"] = [t for t in (st.session_state.get("copy_targets") or []) if t in names and t != src]
+        targets = st.multiselect("写す先の先生（複数選べます）", [n for n in names if n != src], key="copy_targets")
+        st.markdown("<div style='font-size:.85rem;margin:4px 0 0'>写す項目</div>", unsafe_allow_html=True)
+        for i, (label, cols, default) in enumerate(STAFF_COPY_ITEMS):
+            if not any(c in staff_df.columns for c in cols):
+                continue
+            if f"copy_item_{i}" not in st.session_state:
+                st.session_state[f"copy_item_{i}"] = default
+            st.checkbox(label, key=f"copy_item_{i}")
+        cols = _staff_copy_selected_cols(staff_df)
+        plan = staff_copy_plan(staff_df, src, targets, cols) if targets and cols else {}
+        if plan:
+            lines = []
+            for t, ch in plan.items():
+                if ch:
+                    lines.append(f"<b style='color:#1864ab'>{html_escape(t)}</b>：" + "、".join(
+                        f"{html_escape(_copy_label(c))} <span style='color:#c92a2a;font-weight:700'>{html_escape(a or '空欄')} → {html_escape(b or '空欄')}</span>"
+                        for c, a, b in ch))
+                else:
+                    lines.append(f"<b style='color:#1864ab'>{html_escape(t)}</b>：（同じなので変わりません）")
+            st.markdown("<div style='background:#f8f9fa;border:1px solid #e3e5ea;border-radius:8px;padding:6px 10px;font-size:.8rem;line-height:1.7'>"
+                        "写すと変わるところ：<br>" + "<br>".join(lines) + "</div>", unsafe_allow_html=True)
+        st.button(f"{len(targets)}人の先生に写す" if targets else "写す先の先生を選んでください", key="copy_do", type="primary",
+                  disabled=not (targets and cols), on_click=staff_copy_conditions, args=(year, month))
+        st.caption("名前・備考・NG日・希望日・コメントは写しません。")
+    with c_undo:
+        after = st.session_state.get("staff_copy_after")
+        if after and st.session_state.get("staff_copy_undo") and after == st.session_state.get("staff_current_csv"):
+            st.button("↩ 写す前に戻す", key="copy_undo", on_click=staff_copy_undo, args=(year, month))
+    msg = st.session_state.pop("staff_copy_message", None)
+    if msg:
+        (st.success if msg[0] == "success" else st.error)(msg[1])
+
+
 def staff_add_remove_ui(staff_df, year, month, is_template=False):
     """①先生の名簿：「今の名簿」の一覧と、「➕ 先生を追加する」「➖ 先生を外す」。"""
     st.session_state["staff_table_ym"] = (year, month)   # 「枠ごとの上限の列も出す」を切り替えたときに使う
@@ -10251,6 +10404,7 @@ with staff_box_cond:
     group_rules = group_rules_ui(restored_state, year, month, staff_is_template)   # 👥 グループの設定（任意）
     st.caption("先生の名前は、ほかの先生と重ならない表記にしてください。")
 
+    staff_box_copy = st.container()   # 📋 条件をほかの先生に写す（表のすぐ上。中身は表を読んだあとで入れる）
     edited_df = staff_table(base_df, editable=True, comments=imported_comments(year, month))   # 先生からのコメントは見るだけで出す
 
     staff_df = edited_df.reset_index()
@@ -10268,6 +10422,9 @@ with staff_box_cond:
     # 「➕ 先生を追加する」「➖ 先生を外す」（名前が変わったときの再表示のあとに出す。知らせが消えないように）
     with staff_box_addrm:
         staff_add_remove_ui(staff_df, year, month, is_template=staff_is_template)
+    if not staff_is_template:
+        with staff_box_copy:
+            staff_copy_ui(staff_df, year, month)
     with staff_box_ro:
         staff_readonly_table(staff_df, comments=imported_comments(year, month))
 
