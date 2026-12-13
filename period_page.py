@@ -649,7 +649,7 @@ st.markdown("""
 [data-testid="stHeader"] svg{fill:currentColor}
 [data-testid="stDecoration"]{display:none}
 /* 下の帯のリンクで移動したとき、画面上部の帯（ボタンの並ぶ所）に見出しが隠れないよう、少し上に余白を取って止める */
-#sec-staff,#sec-ng,#sec-cond,#sec-create,#sec-result{scroll-margin-top:5.5rem}
+#sec-staff,#sec-ng,#sec-cond,#sec-create,#sec-result,#sec-cond-table,#sec-result-table{scroll-margin-top:5.5rem}
 .sec-banner[id]{scroll-margin-top:5.5rem}
 /* 折りたたみ式の項目（確定当直）も、同じ帯の見た目にする */
 /* 「先生ごとの条件」の中の小見出し（①〜④） */
@@ -737,9 +737,9 @@ create_bar_request = False
 
 def create_bar_show(result_html=""):
     """下の帯の、移動リンクと結果の1行をまとめて表示する（1つの部品にして、表示のずれを防ぐ）。"""
-    res_anchor = "#sec-result" if "generated_df" in st.session_state else "#sec-create"
+    res_anchor = "#sec-result-table" if "generated_df" in st.session_state else "#sec-create"
     CREATE_BAR_SLOT.markdown(
-        f"<div class='cb-box'><div class='cb-nav'><a href='#sec-cond' target='_self'>医師条件</a>"
+        f"<div class='cb-box'><div class='cb-nav'><a href='#sec-cond-table' target='_self'>医師条件</a>"
         f"<a href='#sec-ng' target='_self'>NG日</a><a href='{res_anchor}' target='_self'>結果</a></div>{result_html}</div>",
         unsafe_allow_html=True)
 
@@ -1837,7 +1837,8 @@ if len(staff_df) > 0:
         with result_notice_container:
             show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts, _gnotes, _gapnotes, _pvnote)
         _fit = matrix_fit_toggle()   # ⤢ 画面の幅に合わせる
-        st.markdown(duty_matrix_html(matrix_days, matrix_rows, year, month, alert_limits, fit=_fit), unsafe_allow_html=True)
+        # 下の帯の「結果」で、医師別の当直一覧の表そのもの（色の説明の下）に飛べるよう、表のすぐ上に目印を置く
+        st.markdown(duty_matrix_html(matrix_days, matrix_rows, year, month, alert_limits, fit=_fit, anchor="sec-result-table"), unsafe_allow_html=True)
         try:
             # 上下の帯の赤いボタン（途中保存・当直案を作成）と見分けやすいよう、Excelらしい緑にする
             st.markdown("<style>.st-key-xlsx_download button{background:#1d6f42 !important;border:1px solid #1d6f42 !important;color:#fff !important;font-weight:700}"
