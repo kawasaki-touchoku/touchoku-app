@@ -559,7 +559,7 @@ def work_save_floating():
                     # （前に選んでいた古い保存が選ばれたままだと、「この作業を読み込む」で古い内容が戻ってしまう）
                     if st.session_state.pop("work_restore_pick_newest", False) or st.session_state.get("work_restore_pick") not in _labels:
                         st.session_state["work_restore_pick"] = _entries[0][0]
-                    st.selectbox(f"読み込む途中保存（新しい順・最大{WORK_HISTORY_KEEP}回分）", list(_labels),
+                    st.selectbox(f"読み込む途中保存（新しい順・期間ごとに{WORK_HISTORY_KEEP}回分まで）", list(_labels),
                                  format_func=lambda sid: _labels[sid], key="work_restore_pick")
                     st.button("この作業を読み込む", key="work_restore", type="primary", on_click=work_state_restore)
                     st.caption("期間・休日と別途決定の日・増員設定・確定当直・医師条件（NG日を含む）・先生からのコメント（取り込んだもの・書き写したもの）・不足時の優先順位・アラートの基準が、"

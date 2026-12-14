@@ -4226,7 +4226,7 @@ const a = document.getElementById('dl'); a.href = url; a.download = `NG日_${D.y
 WORK_STATE_CHUNK = 40000   # スプレッドシートの1つのマスに入る文字数（上限5万字）より少なめに区切る
 
 
-WORK_HISTORY_KEEP = 20     # 途中保存を残す回数（これより古いものは、保存のときに消す）
+WORK_HISTORY_KEEP = 20     # 途中保存を残す回数（年月ごと。期間指定版は期間ごと。これより古いものは、保存のときに消す）
 # 保存先のシート。期間指定版では、通常版とは別のシートに切り替える
 WORK_STATE_SHEETS = {"legacy": "saved_state", "history": "saved_history"}
 WORK_STATE_SHEETS_NORMAL = dict(WORK_STATE_SHEETS)   # 通常版の途中保存（期間指定版のページでも、こちらは変わらない）
@@ -4293,7 +4293,7 @@ def work_state_title(data):
 
 
 def work_state_save(snapshot, sheets=None):
-    """途中保存を履歴に1件足す（古いものは WORK_HISTORY_KEEP 回分を残して消す）。"""
+    """途中保存を履歴に1件足す（年月ごとに、新しいものから WORK_HISTORY_KEEP 回分を残して、それより古いものは消す）。"""
     sheets = sheets or WORK_STATE_SHEETS
     text = json.dumps(snapshot, ensure_ascii=False)
     if len(text) > WORK_STATE_CHUNK * 20:
@@ -4312,9 +4312,13 @@ def work_state_save(snapshot, sheets=None):
     # 長いときは複数の行（番号1, 2, …）に分けて保存する
     for k, i in enumerate(range(0, max(len(text), 1), WORK_STATE_CHUNK), 1):
         rows.append([sid, now, work_state_title(snapshot), k, text[i:i + WORK_STATE_CHUNK]])
-    # 新しいものから WORK_HISTORY_KEEP 回分だけ残す
-    order = sorted({(str(r[1]), str(r[0])) for r in rows}, reverse=True)
-    keep = {sid_ for _, sid_ in order[:WORK_HISTORY_KEEP]}
+    # 年月ごと（期間指定版は期間ごと）に、新しいものから WORK_HISTORY_KEEP 回分だけ残す（ほかの月の保存は消さない）
+    order = sorted({(str(r[1]), str(r[0]), str(r[2])) for r in rows}, reverse=True)
+    keep, per_title = set(), {}
+    for _, sid_, title in order:
+        if per_title.get(title, 0) < WORK_HISTORY_KEEP:
+            per_title[title] = per_title.get(title, 0) + 1
+            keep.add(sid_)
     remote_rewrite(sheets["history"], [r for r in rows if str(r[0]) in keep])
 
 
@@ -5785,7 +5789,7 @@ def work_save_floating():
                     # （前に選んでいた古い保存が選ばれたままだと、「この作業を読み込む」で古い内容が戻ってしまう）
                     if st.session_state.pop("work_restore_pick_newest", False) or st.session_state.get("work_restore_pick") not in _labels:
                         st.session_state["work_restore_pick"] = _entries[0][0]
-                    st.selectbox(f"読み込む途中保存（新しい順・最大{WORK_HISTORY_KEEP}回分）", list(_labels),
+                    st.selectbox(f"読み込む途中保存（新しい順・各月{WORK_HISTORY_KEEP}回分まで）", list(_labels),
                                  format_func=lambda sid: _labels[sid], key="work_restore_pick")
                     st.button("この作業を読み込む", key="work_restore", type="primary", on_click=work_state_restore)
                     st.caption("年月・休日と別途決定の日・増員設定・確定当直・医師条件（NG日を含む）・先生からのコメント（取り込んだもの・書き写したもの）・不足時の優先順位・アラートの基準が、"
@@ -9656,7 +9660,7 @@ def manual_page():
             + _ug_band("💾 いちばん上の紺色の帯")
             + _ug_step(None, "途中保存する", "",
                        ["最後に<b>「💾 作業を途中保存する」</b>を押します。翌月は「📋 保存してある医師条件を引き継ぐ」で、この医師条件から始められます。",
-                        "途中保存は、保存した回ごとに新しいものから20回分まで残ります。「📂 前回の作業の続きから始める」で、どの回から再開するかを選べます。"],
+                        "途中保存は、保存した回ごとに、各月それぞれ新しいものから20回分まで残ります（ほかの月の保存は消えません）。「📂 前回の作業の続きから始める」で、どの回から再開するかを選べます。"],
                        tip="途中保存に入るもの：年月・休日・別途決定の日・増員設定・確定当直・医師条件（NG日・グループの設定を含む）・先生からのコメント（取り込んだもの・書き写したもの）・不足時の優先順位・アラートの基準。年間の当直回数は別の場所に保存します（まだ保存していない分があれば、途中保存のときに一緒に保存します）。作った当直案は入りません。"))
     if t_ng:
         _ug("<div class='lead'>NG日は「👩‍⚕️ 先生ごとの条件」の <b>② NG日を入れる</b> で入れます。</div>"
@@ -9740,7 +9744,7 @@ def manual_page():
             "<li>希望日は、翌月の日を「1/3」「1/3:A宿直」のように月も付けて書きます（今月の日は「30」「30:A宿直」のままで構いません）。</li>"
             "<li>「📋 保存してある医師条件を引き継ぐ」は、<b>通常版で途中保存した医師条件</b>を読み込みます。期間指定版の医師条件は、通常版には引き継がれません。</li>"
             "<li>「📊 年間の当直回数」の保存は、<b>通常版と期間指定版で共通</b>です。どちらで保存しても、もう一方でも自動で読み込まれます。</li>"
-            "<li>途中保存は、通常版とは別の場所に残ります（新しいものから20回分）。</li>"
+            "<li>途中保存は、通常版とは別の場所に残ります（期間ごとに、新しいものから20回分）。</li>"
             "<li>先生方の専用URLと案内書類は、通常版と同じものを使います。期間指定版で受付を開始すると、先生方の画面が期間のカレンダーに切り替わります（通常版の受付は終わります）。</li></ul>")
     if t_trouble:
         _ug("<dl>"
