@@ -848,6 +848,31 @@ def external_gap_block(dt, external, night_gap, day_gap):
     return day_block, night_block
 
 
+def fixed_outside_dates(fixed_df, doctors, year, month, P=None):
+    """
+    確定当直の表から、今月（期間指定版は期間）の外の当直を先生ごとに取り出す（閲覧用の画面の薄紫のマス用）。
+    戻り値：(前の当直, 後の当直)。どちらも {先生: [(日付, 日直か宿直か)]}
+    """
+    past, future = {d: [] for d in doctors}, {d: [] for d in doctors}
+    if fixed_df is None:
+        return past, future
+    start = P.start if P is not None else datetime.date(year, month, 1)
+    for _, row in fixed_df.iterrows():
+        date_obj = parse_shift_date(row.get('日付', ''), year, month)
+        if date_obj is None:
+            continue
+        inside = (P.index(date_obj) is not None) if P is not None else (date_obj.year, date_obj.month) == (year, month)
+        if inside:
+            continue
+        for s_type in ALL_SHIFT_TYPES:
+            if s_type in row and pd.notna(row[s_type]):
+                for doc_val in re.split(r'[、,]+', str(row[s_type])):
+                    doc_val = doc_val.strip()
+                    if doc_val in past:
+                        (past if date_obj < start else future)[doc_val].append((date_obj, duty_kind(s_type)))
+    return past, future
+
+
 def external_gap_blocked(staff_df, past, future, num_days, date_of):
     """
     医師別の当直一覧の薄紫のマス用：前後の月の確定当直のため入れない日。
@@ -9365,7 +9390,9 @@ VIEW_NG_LEGEND = ("<div style='font-size:.8rem;color:#5b6472;margin:0 0 4px;line
                   "<b style='color:#c0392b'>×</b>＝NG（平日は宿直）。休日は上半分＝日直・下半分＝宿直に分けて、NGの側に ×"
                   "　<span style='display:inline-block;width:16px;height:12px;background:repeating-linear-gradient(45deg,#f6c445 0 3px,#fff3c4 3px 6px);"
                   "border:1px solid #d9b03a;vertical-align:middle'></span> 翌日PM dutyで宿直に入らない日"
-                  "　いちばん上の行：その日にNGの先生の人数（翌日PM dutyを含む）。表の中で左右にスクロールできます</div>")
+                  "　<span style='display:inline-block;width:16px;height:12px;background:#e2daf2;border:1px solid #c9bde6;vertical-align:middle'></span>"
+                  " 薄紫：前月末（期間の前）・翌月初めの確定当直との勤務間隔のため入れない日（休日は上半分＝日直・下半分＝宿直）"
+                  "　いちばん上の行：その日にNGの先生の人数（翌日PM duty・薄紫の日を含む）。表の中で左右にスクロールできます</div>")
 
 
 def view_ng_matrix(data, df):
@@ -9387,10 +9414,19 @@ def view_ng_matrix(data, df):
         empty = pd.DataFrame([{"日付": str(d), "平日/休日": "休日" if is_hol[d - 1] else "平日", **{s: "-" for s in ALL_SHIFT_TYPES}}
                               for d in range(1, n + 1)])
         staff = df[df["先生の名前"].astype(str).str.strip() != ""].reset_index(drop=True)
+        # 薄紫のマス：途中保存の確定当直（前月・翌月の分）から、勤務間隔のため入れない日（当直作成版の表と同じ）
+        gap_blocked = None
+        try:
+            if data.get("fixed_csv"):
+                fixed = parse_fixed_csv(str(data["fixed_csv"]).encode("utf-8"))
+                past, future = fixed_outside_dates(fixed, [clean_text(n) for n in staff["先生の名前"]], y, m, P)
+                gap_blocked = external_gap_blocked(staff, past, future, n, P.date if P is not None else (lambda d: datetime.date(y, m, d)))
+        except Exception:
+            gap_blocked = None   # 確定当直が読めなくても、NG日の表は出す
         if P is not None:
-            days, rows = period_build_duty_matrix(empty, staff, P, hol, nxt)
+            days, rows = period_build_duty_matrix(empty, staff, P, hol, nxt, gap_blocked=gap_blocked)
         else:
-            days, rows = build_duty_matrix(empty, staff, y, m, hol, nxt)
+            days, rows = build_duty_matrix(empty, staff, y, m, hol, nxt, gap_blocked=gap_blocked)
         html = duty_matrix_html(days, rows, y, m, {k: 0 for k in MATRIX_COUNT_ALERTS}, ng_only=True)
         i, j = html.find('<div class="dm-legend">'), html.find('<div class="dm-wrap">')
         if 0 <= i < j:
@@ -9462,7 +9498,8 @@ def staff_view_page():
         st.caption("◯：担当する　△：できるだけ担当しない（ほかの先生で埋まらないときだけ担当する）　×：担当しない（ただし、確定当直で決めた分は×でも担当します）")
     # 医師条件（見るだけ）：グループの設定の下。高さは当直作成版の③の表と同じにして、ほかの先生は表の中をスクロールして見る
     st.markdown("<div style='font-weight:800;color:#24405f;font-size:1.02rem;margin-top:14px'>📋 医師条件</div>", unsafe_allow_html=True)
-    staff_table(df, editable=False, show_ng=False, max_height=300)   # NG日は下の表（医師別）で見る
+    _ng_len = max([len(clean_text(v)) for v in df.get(NG_COLUMN, pd.Series(dtype=str)).tolist()] + [10])
+    staff_table(df, editable=False, show_ng=True, max_height=300, ng_width=min(900, 8 * _ng_len + 30))   # NG日の列も出す（下の医師別の表でも見られる）
     view_ng_matrix(data, df)   # 🗓 NG日（医師別・見るだけ）：医師別の当直案と同じ形の表
     # 年間の当直回数（見るだけ）：途中保存に入っている回数（先生ごと・月ごとの回数と、集計だけのファイルの回数）を、その保存の集計の区切りで合計する
     _store_at, _store = annual_store_info()   # 年間の回数は、通常版・期間指定版で共通の保存を使う（まだ一度も保存していなければ、この途中保存の分）
