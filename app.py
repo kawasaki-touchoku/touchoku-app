@@ -4005,6 +4005,22 @@ def remote_new_key():
     return secrets.token_urlsafe(9)
 
 
+ROSTER_SETTING = "受付の名簿"   # 受付中の先生の名簿（先生用の画面の「先生ごとのNG」に出す先生と並び順）。JSONの名前のリスト
+
+
+def roster_setting_value(doctor_rows):
+    return json.dumps([str(n) for n, _ in doctor_rows], ensure_ascii=False)
+
+
+def roster_from_settings(settings):
+    """受付中の名簿（名前のリスト）。以前のバージョンで受付を始めて、まだ入っていないときは None。"""
+    try:
+        v = json.loads(str(settings.get(ROSTER_SETTING, "") or ""))
+    except ValueError:
+        return None
+    return [str(n) for n in v if str(n).strip()] if isinstance(v, list) and v else None
+
+
 def remote_sync_doctors(doctor_rows):
     """
     名簿の先生全員に固定キーを用意する。すでにある先生のキーは変えない（URLは固定）。
@@ -6024,7 +6040,8 @@ def doctor_entry_page(key):
             ng_receipt_image(doctor, year, month, latest.get("保存日時", ""), parse_ng_dict(saved_text, year, month), holidays)
     st.caption("このページのURLは、先生専用です。ほかの方には共有しないでください。")
     # いちばん最後に、ほかの先生のNG（閲覧用の画面と同じ形の表。NGの入力とは別の枠）
-    doctor_others_ng(tokens, remote_latest_submissions(f"{year}-{month}"), year, month, holidays, next_special, locked_days)
+    doctor_others_ng(tokens, remote_latest_submissions(f"{year}-{month}"), year, month, holidays, next_special, locked_days,
+                     roster=roster_from_settings(settings))
 
 
 def doctor_entry_page_period(key):
@@ -6172,7 +6189,7 @@ def doctor_entry_page_period(key):
     st.caption("このページのURLは、先生専用です。ほかの方には共有しないでください。")
     # いちばん最後に、ほかの先生のNG（閲覧用の画面と同じ形の表。NGの入力とは別の枠）
     doctor_others_ng(tokens, remote_latest_submissions(P.key), year, month, holidays, next_special,
-                     {d for d in locked_days if 1 <= d <= P.n}, P)
+                     {d for d in locked_days if 1 <= d <= P.n}, P, roster=roster_from_settings(settings))
 
 
 def imported_comments(year, month):
@@ -6656,7 +6673,7 @@ def remote_admin_panel(year, month, doctor_rows, custom_holidays, next_month_spe
             remote_sync_doctors(doctor_rows)
             remote_save_settings(**{"受付中の年月": month_key, "特別休日": ",".join(map(str, sorted(custom_holidays))),
                                     "翌月1日特別休日": bool(next_month_special_holiday), "締め切り": False, "締め切り日": deadline,
-                                    "入力不可日": locked_text})
+                                    "入力不可日": locked_text, ROSTER_SETTING: roster_setting_value(doctor_rows)})
             st.rerun()
         if active == month_key:
             if not closed and c2.button("🔒 締め切る（先生側の編集を止める）", key="remote_close", use_container_width=True):
@@ -6666,11 +6683,15 @@ def remote_admin_panel(year, month, doctor_rows, custom_holidays, next_month_spe
                 remote_save_settings(**{"締め切り": False})
                 st.rerun()
             if c3.button("締め切り日・休日設定を更新", key="remote_update", use_container_width=True,
-                         help="受付中に締め切り日を変えた場合に押します（上のカレンダーの「休日にする」「別途決定」は自動で反映されます）。"):
+                         help="受付中に締め切り日や先生の名簿を変えた場合に押します（上のカレンダーの「休日にする」「別途決定」は自動で反映されます）。"):
                 remote_save_settings(**{"特別休日": ",".join(map(str, sorted(custom_holidays))),
                                         "翌月1日特別休日": bool(next_month_special_holiday), "締め切り日": deadline,
-                                        "入力不可日": locked_text})
+                                        "入力不可日": locked_text, ROSTER_SETTING: roster_setting_value(doctor_rows)})
                 st.rerun()
+            # 先生側の「先生ごとのNG」の表に出す名簿が、いまの名簿と違うとき（名簿を変えた・以前のバージョンで受付を始めた）
+            if doctor_rows and roster_from_settings(settings) != [n for n, _ in doctor_rows]:
+                st.warning("先生側の画面の「👥 先生ごとのNG」に出す先生が、いまの名簿と違います。"
+                           "いまの名簿にそろえるには「締め切り日・休日設定を更新」を押してください。")
             # 上のカレンダーの「休日にする」「別途決定」を変えたら、先生側の画面にも自動で反映する
             saved_holidays = parse_holiday_list(settings.get("特別休日", ""))
             saved_next = settings.get("翌月1日特別休日", "") == "True"
@@ -9503,12 +9524,13 @@ DOCTOR_NG_LEGEND = ("<div style='font-size:.8rem;color:#5b6472;margin:0 0 4px;li
                     "　灰色の行：まだ提出していない先生。表の中で左右にスクロールできます</div>")
 
 
-def doctor_others_ng(tokens, submissions, y, m, holidays, next_special, locked_days, P=None):
+def doctor_others_ng(tokens, submissions, y, m, holidays, next_special, locked_days, P=None, roster=None):
     """
     先生用のURLの画面のいちばん最後：ほかの先生のNG（各先生が最後に保存した内容）を、閲覧用の画面と同じ形の表で見せる。
     NGの入力（カレンダー・保存ボタン）とは別の枠にする。名簿の順に並べ、まだ提出していない先生は灰色の行にする。
     """
-    names = [n for n, r in tokens.items() if str(n).strip()]
+    # 受付中の名簿の先生だけ（名簿から外れた先生・以前に使った名前は出さない）。名簿がまだ入っていない古い受付では、URLのある先生全員
+    names = list(roster) if roster else [n for n in tokens if str(n).strip()]
     if not names:
         return
     nosub = [n for n in names if n not in submissions]
@@ -9531,7 +9553,7 @@ def doctor_others_ng(tokens, submissions, y, m, holidays, next_special, locked_d
             "このページを開いたとき・保存したときの内容です。"
             + (f"<br>未提出：{html_escape('・'.join(nosub))}" if nosub else "") + "</div>", unsafe_allow_html=True)
         try:
-            staff = pd.DataFrame([{"先生の名前": n, "翌日PM duty": tokens[n].get("翌日PM duty", ""),
+            staff = pd.DataFrame([{"先生の名前": n, "翌日PM duty": (tokens.get(n) or {}).get("翌日PM duty", ""),
                                    NG_COLUMN: (submissions.get(n) or {}).get("NG日", "")} for n in names])
             html = ng_only_matrix_html(staff, y, m, holidays, next_special, P, None, sorted(locked_days), nosub)
             st.markdown(DOCTOR_NG_LEGEND, unsafe_allow_html=True)

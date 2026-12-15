@@ -274,7 +274,7 @@ def remote_admin_panel(year, month, doctor_rows, custom_holidays, next_month_spe
             remote_sync_doctors(doctor_rows)
             remote_save_settings(**{"受付中の年月": month_key, "特別休日": ",".join(map(str, sorted(custom_holidays))),
                                     "翌月1日特別休日": bool(next_month_special_holiday), "締め切り": False, "締め切り日": deadline,
-                                    "入力不可日": locked_text})
+                                    "入力不可日": locked_text, ROSTER_SETTING: roster_setting_value(doctor_rows)})
             st.rerun()
         if active == month_key:
             if not closed and c2.button("🔒 締め切る（先生側の編集を止める）", key="remote_close", use_container_width=True):
@@ -284,11 +284,15 @@ def remote_admin_panel(year, month, doctor_rows, custom_holidays, next_month_spe
                 remote_save_settings(**{"締め切り": False})
                 st.rerun()
             if c3.button("締め切り日・休日設定を更新", key="remote_update", use_container_width=True,
-                         help="受付中に締め切り日を変えた場合に押します（上のカレンダーの「休日にする」「別途決定」は自動で反映されます）。"):
+                         help="受付中に締め切り日や先生の名簿を変えた場合に押します（上のカレンダーの「休日にする」「別途決定」は自動で反映されます）。"):
                 remote_save_settings(**{"特別休日": ",".join(map(str, sorted(custom_holidays))),
                                         "翌月1日特別休日": bool(next_month_special_holiday), "締め切り日": deadline,
-                                        "入力不可日": locked_text})
+                                        "入力不可日": locked_text, ROSTER_SETTING: roster_setting_value(doctor_rows)})
                 st.rerun()
+            # 先生側の「先生ごとのNG」の表に出す名簿が、いまの名簿と違うとき（名簿を変えた・以前のバージョンで受付を始めた）
+            if doctor_rows and roster_from_settings(settings) != [n for n, _ in doctor_rows]:
+                st.warning("先生側の画面の「👥 先生ごとのNG」に出す先生が、いまの名簿と違います。"
+                           "いまの名簿にそろえるには「締め切り日・休日設定を更新」を押してください。")
             # 上のカレンダーの「休日にする」「別途決定」を変えたら、先生側の画面にも自動で反映する
             saved_holidays = parse_holiday_list(settings.get("特別休日", ""))
             saved_next = settings.get("翌月1日特別休日", "") == "True"
