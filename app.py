@@ -1911,9 +1911,9 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
 .dmfit .dm .extag{margin-left:2px;padding:0 3px;font-size:8.5px;line-height:12px}.dmfit .dm td.extnm{text-overflow:clip}
 .dm-extnote{font-size:12px;color:#5b6472;margin:-4px 0 8px}
 /* NG回数の列（閲覧用の画面のNG日だけの表） */
-.dm th.ngsum{background:#fff4e6;color:#24405f;font-size:12px;line-height:1.2;min-width:52px;border-left:2px solid #f08c00;border-right:2px solid #f08c00}
+.dm th.ngsum{background:#fff4e6;color:#24405f;font-size:12px;line-height:1.2;min-width:64px;border-left:2px solid #f08c00;border-right:2px solid #f08c00}
 .dm td.ngsum{background:#fff4e6 !important;text-align:center;color:#24405f;border-left:2px solid #f08c00;border-right:2px solid #f08c00;white-space:nowrap}
-.dm td.ngsum b{font-size:15px;font-weight:800}.dm td.ngsum small{font-size:11px;font-weight:700;margin-left:1px}
+.dm td.ngsum b{font-size:15px;font-weight:800}.dm td.ngsum small{font-size:11px;font-weight:700;margin-left:1px;color:#5b6472}.dm th.ngsum small{font-size:10px;color:#5b6472}
 .dm-legend i{display:inline-block;min-width:34px;padding:1px 4px;border:1px solid #d8dde5;border-radius:3px;font-style:normal;font-weight:700;text-align:center;font-size:11px}
 </style>"""
     legend = [matrix_legend_html(alerts)]
@@ -1922,6 +1922,7 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
     side = not fit   # 「画面の幅に合わせる」ときは、グループ・翌日PM duty・メモの列を作らない
     memo_on = side and not ng_only   # メモの列（NG日だけの表では作らない）
     ngsum_on = side and ng_only   # NG回数の列（NG日だけの表＝閲覧用の画面だけ。翌日PM dutyの右に置く）
+    ng_max = sum(2 if info['holiday'] else 1 for info in days)   # 全部NGにしたときの回数（平日1回・休日は日直と宿直で2回）
     fx_span = (3 if has_group else 2) - (0 if memo_on else 1) + (1 if ngsum_on else 0)   # 名前の右の列（グループ・翌日PM duty・メモ・NG回数）の数
     gcol_th = '<th class="gp">グループ</th>' if has_group and side else ''
     gcol_td = '<td class="gp"></td>' if has_group and side else ''
@@ -1941,7 +1942,7 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
                     f'<th class="pvn" colspan="{pv_n}" title="{pv_word}の当直が入っていないため、{prev_end_word(pv_word)}の当直からの勤務間隔を確かめていない日">◀ {pv_word}分なし</th>'
                     + (f'<th class="pvx" colspan="{len(days) - pv_n + n_sum}"></th>' if len(days) - pv_n + n_sum > 0 else '') + '</tr>')
     head.append(f'<tr><th class="nm">名前</th>{gcol_th}' + ('<th class="pmcol">翌日<br>PM duty</th>' if side else '') + ('<th class="memo">メモ</th>' if memo_on else '')
-                + ('<th class="ngsum" title="NGの回数（休日の日直・宿直は1回ずつ。翌日PM dutyの日・薄紫の日は数えない）">NG<br>回数</th>' if ngsum_on else ''))
+                + ('<th class="ngsum" title="NGの回数／全部NGにしたときの回数（休日の日直・宿直は1回ずつ。翌日PM dutyの日・薄紫の日は数えない）">NG回数<br><small>/最大</small></th>' if ngsum_on else ''))
     for info in days:
         miss_class = ' class="miss"' if info['shortage'] else ''
         miss_class = f' class="c{info["day"]}{" miss" if info["shortage"] else ""}{" pvd" if info.get("prev_missing") else ""}"'
@@ -1982,7 +1983,7 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
         nm_title = f' title="{html_escape(row["name"])}（{html_escape(row.get("group", ""))}）"' if row.get('group') and not side else ''
         tr = [f'<tr{gsep}><td class="nm"{gst}{nm_title}>{html_escape(row["name"])}</td>{gtd}'
               + (f'<td class="pmcol">{html_escape(row["pm_duty"])}</td>' if side else '') + (memo_cell_html(row, tip_up) if memo_on else '')
-              + (f'<td class="ngsum"><b>{matrix_ng_times(row["cells"])}</b><small>回</small></td>' if ngsum_on else '')]
+              + (f'<td class="ngsum"><b>{matrix_ng_times(row["cells"])}</b><small>/{ng_max}回</small></td>' if ngsum_on else '')]
         for info, cell in zip(days, row['cells']):
             col = f'c{info["day"]}'   # 列（日付）ごとの印。カーソルを合わせた列を色付けするのに使う
             gap_class = ' gap' if cell.get('gap') else ''
@@ -9412,7 +9413,7 @@ VIEW_NG_LEGEND = ("<div style='font-size:.8rem;color:#5b6472;margin:0 0 4px;line
                   "border:1px solid #d9b03a;vertical-align:middle'></span> 翌日PM dutyで宿直に入らない日"
                   "　<span style='display:inline-block;width:16px;height:12px;background:#e2daf2;border:1px solid #c9bde6;vertical-align:middle'></span>"
                   " 薄紫：前月末（期間の前）・翌月初めの確定当直との勤務間隔のため入れない日（休日は上半分＝日直・下半分＝宿直）"
-                  "　NG回数：先生ごとのNGの回数（休日の日直・宿直は1回ずつ。翌日PM dutyの日・薄紫の日は数えない）　いちばん上の行：その日にNGの先生の人数（翌日PM duty・薄紫の日を含む）。表の中で左右にスクロールできます</div>")
+                  "　NG回数：先生ごとのNGの回数／最大（全部NGにしたときの回数）。休日の日直・宿直は1回ずつ。翌日PM dutyの日・薄紫の日は数えない　いちばん上の行：その日にNGの先生の人数（翌日PM duty・薄紫の日を含む）。表の中で左右にスクロールできます</div>")
 
 
 def view_ng_matrix(data, df):
