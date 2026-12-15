@@ -1918,6 +1918,8 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
 /* NG回数の列（閲覧用の画面のNG日だけの表） */
 .dm th.ngsum{background:#fff4e6;color:#24405f;font-size:12px;line-height:1.2;min-width:64px;border-left:2px solid #f08c00;border-right:2px solid #f08c00}
 .dm td.ngsum{background:#fff4e6 !important;text-align:center;color:#24405f;border-left:2px solid #f08c00;border-right:2px solid #f08c00;white-space:nowrap}
+.dm tr.nosub td{background-color:#eef0f3 !important}.dm tr.nosub td.nm{color:#8a94a6}
+.dm td.ngsum.nosubc{color:#8a94a6;font-size:12px;font-weight:700;background:#eef0f3 !important}
 .dm td.ngsum b{font-size:15px;font-weight:800}.dm td.ngsum small{font-size:11px;font-weight:700;margin-left:1px;color:#5b6472}.dm th.ngsum small{font-size:10px;color:#5b6472}
 .dm-legend i{display:inline-block;min-width:34px;padding:1px 4px;border:1px solid #d8dde5;border-radius:3px;font-style:normal;font-weight:700;text-align:center;font-size:11px}
 </style>"""
@@ -1986,9 +1988,12 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
         gst = f' style="background-color:{gcolors[row["group"]]}"' if row.get('group') in gcolors else ''   # グループの色（名前とグループの列だけ）
         gtd = f'<td class="gp"{gst} title="{html_escape(row.get("group", ""))}">{html_escape(row.get("group", ""))}{g_mid}</td>' if has_group and side else ''
         nm_title = f' title="{html_escape(row["name"])}（{html_escape(row.get("group", ""))}）"' if row.get('group') and not side else ''
+        if row.get('nosub'):
+            gsep = f' class="nosub{" gsep" if gsep else ""}"'   # 未提出の先生（先生用のURLの画面）：行を灰色にする
         tr = [f'<tr{gsep}><td class="nm"{gst}{nm_title}>{html_escape(row["name"])}</td>{gtd}'
               + (f'<td class="pmcol">{html_escape(row["pm_duty"])}</td>' if side else '') + (memo_cell_html(row, tip_up) if memo_on else '')
-              + (f'<td class="ngsum"><b>{matrix_ng_times(row["cells"], days)}</b><small>/{ng_max}回</small></td>' if ngsum_on else '')]
+              + (('<td class="ngsum nosubc">未提出</td>' if row.get('nosub') else
+                  f'<td class="ngsum"><b>{matrix_ng_times(row["cells"], days)}</b><small>/{ng_max}回</small></td>') if ngsum_on else '')]
         for info, cell in zip(days, row['cells']):
             col = f'c{info["day"]}'   # 列（日付）ごとの印。カーソルを合わせた列を色付けするのに使う
             gap_class = ' gap' if cell.get('gap') else ''
@@ -5962,10 +5967,11 @@ def doctor_entry_page(key):
  </div>
 </div>""", unsafe_allow_html=True)
 
+    locked_days = set(parse_holiday_list(settings.get("入力不可日", "")))
+
     layout = st.radio("表示", ["月間カレンダー", "1日〜月末を横一列"], horizontal=True, key="remote_layout")
     pm_weekdays = pm_duty_weekdays(tokens[doctor].get("翌日PM duty", ""))
     values = parse_ng_dict(saved_text, year, month)
-    locked_days = set(parse_holiday_list(settings.get("入力不可日", "")))
     days = ng_calendar_days(year, month, holidays, next_special, pm_weekdays, values, locked_days)
     if locked_days:
         st.caption("灰色の日（" + "・".join(f"{d}日" for d in sorted(locked_days)) + "）は、別の方法で当番を決めるため、NGは入力できません。")
@@ -6017,6 +6023,8 @@ def doctor_entry_page(key):
             st.caption("保存済みの内容をカレンダーの画像にします。保存し直した場合は、画像も新しい内容になります。")
             ng_receipt_image(doctor, year, month, latest.get("保存日時", ""), parse_ng_dict(saved_text, year, month), holidays)
     st.caption("このページのURLは、先生専用です。ほかの方には共有しないでください。")
+    # いちばん最後に、ほかの先生のNG（閲覧用の画面と同じ形の表。NGの入力とは別の枠）
+    doctor_others_ng(tokens, remote_latest_submissions(f"{year}-{month}"), year, month, holidays, next_special, locked_days)
 
 
 def doctor_entry_page_period(key):
@@ -6110,10 +6118,11 @@ def doctor_entry_page_period(key):
  </div>
 </div>""", unsafe_allow_html=True)
 
+    locked_days = set(parse_holiday_list(settings.get("入力不可日", "")))
+
     layout = st.radio("表示", ["月間カレンダー", "横一列"], horizontal=True, key="remote_layout_period")
     pm_weekdays = pm_duty_weekdays(tokens[doctor].get("翌日PM duty", ""))
     values = period_parse_ng(saved_text, P)
-    locked_days = set(parse_holiday_list(settings.get("入力不可日", "")))
     days = period_ng_calendar_days(P, holidays, next_special, pm_weekdays, values, locked_days)
     if locked_days:
         st.caption("灰色の日（" + "・".join(P.label(d) for d in sorted(locked_days) if 1 <= d <= P.n) + "）は、別の方法で当番を決めるため、NGは入力できません。")
@@ -6161,6 +6170,9 @@ def doctor_entry_page_period(key):
     if just_saved:
         saved_status_box(show_comment=False)
     st.caption("このページのURLは、先生専用です。ほかの方には共有しないでください。")
+    # いちばん最後に、ほかの先生のNG（閲覧用の画面と同じ形の表。NGの入力とは別の枠）
+    doctor_others_ng(tokens, remote_latest_submissions(P.key), year, month, holidays, next_special,
+                     {d for d in locked_days if 1 <= d <= P.n}, P)
 
 
 def imported_comments(year, month):
@@ -9421,6 +9433,41 @@ VIEW_NG_LEGEND = ("<div style='font-size:.8rem;color:#5b6472;margin:0 0 4px;line
                   "　NG回数：先生ごとのNGの回数／最大（全部NGにしたときの回数）。休日の日直・宿直は1回ずつ。翌日PM dutyの日・薄紫の日・別途決定の日は数えない　いちばん上の行：その日にNGの先生の人数（翌日PM duty・薄紫の日を含む）。表の中で左右にスクロールできます</div>")
 
 
+def ng_only_matrix_html(staff, y, m, hol, nxt, P=None, gap_blocked=None, locked=(), nosub=()):
+    """
+    NG日だけの医師別の表（閲覧用の画面・先生用のURLの画面で共通）。当直は入れない。回数・メモの列は出さない。
+    P：期間指定版の期間（None なら月）。locked：別途決定の日（NG回数・最大に数えない）。nosub：未提出の先生の名前。
+    """
+    if P is not None:
+        n = P.n
+        is_hol = [period_is_holiday(P, d, hol) for d in range(1, n + 1)]
+    else:
+        n = calendar.monthrange(y, m)[1]
+        is_hol = [is_holiday_date(datetime.date(y, m, d), y, m, hol) for d in range(1, n + 1)]
+    empty = pd.DataFrame([{"日付": str(d), "平日/休日": "休日" if is_hol[d - 1] else "平日", **{s_: "-" for s_ in ALL_SHIFT_TYPES}}
+                          for d in range(1, n + 1)])
+    if P is not None:
+        days, rows = period_build_duty_matrix(empty, staff, P, hol, nxt, gap_blocked=gap_blocked)
+    else:
+        days, rows = build_duty_matrix(empty, staff, y, m, hol, nxt, gap_blocked=gap_blocked)
+    # 別途決定の日：NG回数・最大の回数に数えない（期間指定版は期間の何日目か）
+    for d in (locked or []):
+        try:
+            if 1 <= int(d) <= len(days):
+                days[int(d) - 1]['locked'] = True
+        except (TypeError, ValueError):
+            pass
+    nosub = set(nosub or ())
+    for row in rows:
+        if row.get('name') in nosub:
+            row['nosub'] = True   # 未提出の先生：行を灰色にして、NG回数の欄に「未提出」と出す
+    html = duty_matrix_html(days, rows, y, m, {k: 0 for k in MATRIX_COUNT_ALERTS}, ng_only=True)
+    i, j = html.find('<div class="dm-legend">'), html.find('<div class="dm-wrap">')
+    if 0 <= i < j:
+        html = html[:i] + html[j:]   # 当直案の凡例は出さない（NG日だけの短い説明にする）
+    return html
+
+
 def view_ng_matrix(data, df):
     """閲覧用の画面：途中保存のNG日を、医師別の当直案と同じ形の表で見せる（当直は入れない。回数・メモの列は出さない）。"""
     st.markdown("<div style='font-weight:800;color:#24405f;font-size:1.02rem;margin-top:14px'>🗓 NG日（医師別・見るだけ）</div>",
@@ -9429,45 +9476,68 @@ def view_ng_matrix(data, df):
         y, m = int(data.get("year", 0)), int(data.get("month", 0))
         hol = [int(d) for d in (data.get("holidays") or [])]
         nxt = bool(data.get("next_special"))
-        if "extra" in data:   # 期間指定版の保存：期間の日付を横に並べる
-            P = TouchokuPeriod(y, m, int(data.get("extra") or 0))
-            n = P.n
-            is_hol = [period_is_holiday(P, d, hol) for d in range(1, n + 1)]
-        else:
-            P = None
-            n = calendar.monthrange(y, m)[1]
-            is_hol = [is_holiday_date(datetime.date(y, m, d), y, m, hol) for d in range(1, n + 1)]
-        empty = pd.DataFrame([{"日付": str(d), "平日/休日": "休日" if is_hol[d - 1] else "平日", **{s: "-" for s in ALL_SHIFT_TYPES}}
-                              for d in range(1, n + 1)])
+        P = TouchokuPeriod(y, m, int(data.get("extra") or 0)) if "extra" in data else None   # 期間指定版の保存：期間の日付を横に並べる
+        n = P.n if P is not None else calendar.monthrange(y, m)[1]
         staff = df[df["先生の名前"].astype(str).str.strip() != ""].reset_index(drop=True)
         # 薄紫のマス：途中保存の確定当直（前月・翌月の分）から、勤務間隔のため入れない日（当直作成版の表と同じ）
         gap_blocked = None
         try:
             if data.get("fixed_csv"):
                 fixed = parse_fixed_csv(str(data["fixed_csv"]).encode("utf-8"))
-                past, future = fixed_outside_dates(fixed, [clean_text(n) for n in staff["先生の名前"]], y, m, P)
+                past, future = fixed_outside_dates(fixed, [clean_text(x) for x in staff["先生の名前"]], y, m, P)
                 gap_blocked = external_gap_blocked(staff, past, future, n, P.date if P is not None else (lambda d: datetime.date(y, m, d)))
         except Exception:
             gap_blocked = None   # 確定当直が読めなくても、NG日の表は出す
-        if P is not None:
-            days, rows = period_build_duty_matrix(empty, staff, P, hol, nxt, gap_blocked=gap_blocked)
-        else:
-            days, rows = build_duty_matrix(empty, staff, y, m, hol, nxt, gap_blocked=gap_blocked)
-        # 別途決定の日：NG回数・最大の回数に数えない（期間指定版は期間の何日目か）
-        for d in (data.get("locked") or []):
-            try:
-                if 1 <= int(d) <= len(days):
-                    days[int(d) - 1]['locked'] = True
-            except (TypeError, ValueError):
-                pass
-        html = duty_matrix_html(days, rows, y, m, {k: 0 for k in MATRIX_COUNT_ALERTS}, ng_only=True)
-        i, j = html.find('<div class="dm-legend">'), html.find('<div class="dm-wrap">')
-        if 0 <= i < j:
-            html = html[:i] + html[j:]   # 当直案の凡例は出さない（NG日だけの短い説明にする）
+        html = ng_only_matrix_html(staff, y, m, hol, nxt, P, gap_blocked, data.get("locked") or [])
         st.markdown(VIEW_NG_LEGEND, unsafe_allow_html=True)
         st.markdown(html, unsafe_allow_html=True)
     except Exception:
         st.info("この保存のNG日は、表にできませんでした。")
+
+
+DOCTOR_NG_LEGEND = ("<div style='font-size:.8rem;color:#5b6472;margin:0 0 4px;line-height:1.7'>"
+                    "<b style='color:#c0392b'>×</b>＝NG（平日は宿直）。休日は上半分＝日直・下半分＝宿直に分けて、NGの側に ×"
+                    "　<span style='display:inline-block;width:16px;height:12px;background:repeating-linear-gradient(45deg,#f6c445 0 3px,#fff3c4 3px 6px);"
+                    "border:1px solid #d9b03a;vertical-align:middle'></span> 翌日PM dutyで宿直に入らない日"
+                    "　NG回数：先生ごとのNGの回数／最大（全部NGにしたときの回数）。休日の日直・宿直は1回ずつ。翌日PM dutyの日・別の方法で当番を決める日は数えない"
+                    "　灰色の行：まだ提出していない先生。表の中で左右にスクロールできます</div>")
+
+
+def doctor_others_ng(tokens, submissions, y, m, holidays, next_special, locked_days, P=None):
+    """
+    先生用のURLの画面のいちばん最後：ほかの先生のNG（各先生が最後に保存した内容）を、閲覧用の画面と同じ形の表で見せる。
+    NGの入力（カレンダー・保存ボタン）とは別の枠にする。名簿の順に並べ、まだ提出していない先生は灰色の行にする。
+    """
+    names = [n for n, r in tokens.items() if str(n).strip()]
+    if not names:
+        return
+    nosub = [n for n in names if n not in submissions]
+    done = len(names) - len(nosub)
+    # 入力の部分との区切り（ここから下は見るだけ）
+    st.markdown("<div style='display:flex;align-items:center;gap:10px;margin:34px 0 12px;color:#6a7686;font-size:.8rem;font-weight:700'>"
+                "<div style='flex:1;border-top:3px double #c5ceda'></div><span style='white-space:nowrap'>ここから下は見るだけ（参考）</span>"
+                "<div style='flex:1;border-top:3px double #c5ceda'></div></div>", unsafe_allow_html=True)
+    st.markdown("""<style>
+.st-key-others_ng{background:#f3f6fa;border:2px solid #c5d0de;border-radius:14px;padding:14px 14px 10px}
+.st-key-others_ng .dm-wrap{background:#fff}
+</style>""", unsafe_allow_html=True)
+    with st.container(key="others_ng"):
+        chip = "display:inline-block;border-radius:999px;padding:1px 10px;font-size:.8rem;font-weight:800;margin-left:6px;vertical-align:middle"
+        st.markdown(
+            "<div style='font-weight:800;color:#22345a;font-size:1.08rem'>👥 先生ごとのNG"
+            f"<span style='{chip};background:#e6f4ea;color:#1e7b3a;border:1px solid #9fd3ae'>提出済み {done}人</span>"
+            f"<span style='{chip};background:#eceff3;color:#5b6472;border:1px solid #c5ccd6'>未提出 {len(nosub)}人</span></div>"
+            "<div style='font-size:.8rem;color:#5b6472;margin:4px 0 8px;line-height:1.6'>各先生が最後に保存したNGです。"
+            "このページを開いたとき・保存したときの内容です。"
+            + (f"<br>未提出：{html_escape('・'.join(nosub))}" if nosub else "") + "</div>", unsafe_allow_html=True)
+        try:
+            staff = pd.DataFrame([{"先生の名前": n, "翌日PM duty": tokens[n].get("翌日PM duty", ""),
+                                   NG_COLUMN: (submissions.get(n) or {}).get("NG日", "")} for n in names])
+            html = ng_only_matrix_html(staff, y, m, holidays, next_special, P, None, sorted(locked_days), nosub)
+            st.markdown(DOCTOR_NG_LEGEND, unsafe_allow_html=True)
+            st.markdown(html, unsafe_allow_html=True)
+        except Exception:
+            st.info("ほかの先生のNGを、表にできませんでした。")
 
 
 def staff_view_page():
