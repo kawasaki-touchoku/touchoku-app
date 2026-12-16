@@ -31,7 +31,7 @@ DAY_GAP_COLUMN = '宿⇔日・日⇔日 間隔下限'
 DAY_GAP_TEMPLATE_DEFAULT = 2   # 新しいひな形の初めの値
 # 多め希望（できれば多めに入れる種類）。{列名: (選べる値1, 選べる値2)}。反対向きどうしを同じ列にして、両方は選べないようにする
 DOC_PREF_COLUMNS = {"病棟/外来 多め": ("病棟多め", "外来多め"), "宿直/日直 多め": ("宿直多め", "日直多め"), "平日/休日 多め": ("平日多め", "休日多め")}
-DOC_PREF_WEIGHT = 60   # 多め希望の強さ（希望日の優先度1＝100より弱い「できれば」）
+DOC_PREF_WEIGHT = 1200   # 多め希望の強さ（休日の偏りを減らす減点〈1000〉・希望日より強く、グループの△〈3000〉・枠の月3回まで〈4000〉より弱い）
 
 
 def clean_text(value):
@@ -8003,6 +8003,8 @@ def doc_pref_terms(model, doctors, days, daily_active_shifts, shifts, staff_df, 
     その先生の希望の種類に入れると加点、反対の種類に入れると減点する。点の大きさは、月全体の枠の数の割合で決める。
     多め希望の先生の回数は、全体の枠の数を月上限の比で分けた回数（月下限〜月上限の範囲）に保つよう減点する
     （減点は種類の加点より大きいので、多め希望のために回数が増えたり減ったりしない。種類の割合だけを寄せる）。
+    回数の減点の強さは、その先生が選んだ多め希望の数×DOC_PREF_WEIGHT＋1（1回で取れる加点の最大より大きく、
+    1つだけ選んだ先生ではグループの△〈3000〉より弱い）。
     """
     kinds = {"病棟多め": lambda d, s: s not in ANNUAL_OUT_SLOTS, "外来多め": lambda d, s: s in ANNUAL_OUT_SLOTS,
              "宿直多め": lambda d, s: s in NIGHT_SHIFTS, "日直多め": lambda d, s: s not in NIGHT_SHIFTS,
@@ -8029,7 +8031,8 @@ def doc_pref_terms(model, doctors, days, daily_active_shifts, shifts, staff_df, 
             dev = model.NewIntVar(0, len(mine) + target, f"pref_dev_{doc}")
             model.Add(dev >= sum(mine) - target)
             model.Add(dev >= target - sum(mine))
-            terms.append(-(DOC_PREF_WEIGHT * len(DOC_PREF_COLUMNS) + 1) * dev)
+            n_wants = sum(1 for w, pair in zip(wants, DOC_PREF_COLUMNS.values()) if w in pair)
+            terms.append(-(DOC_PREF_WEIGHT * n_wants + 1) * dev)
         for c, (a, b) in DOC_PREF_COLUMNS.items():
             want = doc_pref_value(c, row.get(c, ""))
             if want not in (a, b):
@@ -8113,7 +8116,7 @@ def soft_cap_terms(model, doctors, days, daily_active_shifts, shifts, soft_caps)
     return terms
 
 
-SLOT_REPEAT_PENALTY = 20   # 同じ枠の2回目以上1回ごとの減点（いちばん弱い。多め希望の加点〈最大60〉・希望日・休日の偏りなどが先）
+SLOT_REPEAT_PENALTY = 20   # 同じ枠の2回目以上1回ごとの減点（いちばん弱い。多め希望の加点・希望日・休日の偏りなどが先）
 
 
 def slot_repeat_terms(model, doctors, days, daily_active_shifts, shifts):
@@ -9812,7 +9815,7 @@ def manual_page():
                         "表は横にスクロールできます。表の上の<b>「🗺 この表の列」</b>で、右にどの列があるかを確認できます。列名にカーソルを合わせると、その列の説明が出ます。",
                         "<b>グループ</b>：表の上の「👥 グループの設定」で、グループごとに担当する枠（◯担当する・△できるだけ担当しない・×担当しない）を決め、表の「グループ」の列で先生のグループを選びます。"
                         "「回数（余裕があるとき）」で、枠に余裕がある月に、グループごとに回数を多め・少なめにできます（対象外のグループは差をつけません）。",
-                        "<b>多め希望</b>：「病棟/外来 多め」「宿直/日直 多め」「平日/休日 多め」で、できれば多めに入れたい種類を選べます（月の回数は増えず、種類の割合を寄せるだけ）。",
+                        "<b>多め希望</b>：「病棟/外来 多め」「宿直/日直 多め」「平日/休日 多め」で、多めに入れたい種類を選べます（月の回数は増えず、種類の割合を寄せるだけ）。希望日（優先度1）や「休日を一部の先生に偏らせない」より先に効きます。休日上限・NG日などの決まりは守ります。",
                         "灰色の列（💬 先生からのコメント・📊 年間（1か月あたり））は見るだけで、直せません。",
                         "<b>枠ごとの上限（A宿・B宿・外宿・A日・B日・外日）</b>の列は、ふだんは出しません（担当する枠はグループで決めます）。空欄のときは、1つの枠はできるだけ月3回までにします。各枠の上限を先生ごとに個別に決めたいときは、表の下の紫のスイッチで出します。値が入っている先生がいると、自動で出して黄色で知らせます。いらないときは、紫の枠の「🧹 枠ごとの上限を全員分空欄にする」で全員分を一度に消せます。",
                         "グループ内でほかの先生と違う設定（休日上限・勤務間隔・枠ごとの上限）があると、表の下に黄色の欄で知らせます。わざとならそのままで大丈夫です。"])
