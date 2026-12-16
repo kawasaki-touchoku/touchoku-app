@@ -289,9 +289,9 @@ def remote_admin_panel(year, month, doctor_rows, custom_holidays, next_month_spe
                                         "翌月1日特別休日": bool(next_month_special_holiday), "締め切り日": deadline,
                                         "入力不可日": locked_text, ROSTER_SETTING: roster_setting_value(doctor_rows)})
                 st.rerun()
-            # 先生側の「先生ごとのNG」の表に出す名簿が、いまの名簿と違うとき（名簿を変えた・以前のバージョンで受付を始めた）
+            # 先生側の「ほかの先生の平均」で数える名簿が、いまの名簿と違うとき（名簿を変えた・以前のバージョンで受付を始めた）
             if doctor_rows and roster_from_settings(settings) != [n for n, _ in doctor_rows]:
-                st.warning("先生側の画面の「👥 先生ごとのNG」に出す先生が、いまの名簿と違います。"
+                st.warning("先生側の画面の「ほかの先生の平均」で数える先生が、いまの名簿と違います。"
                            "いまの名簿にそろえるには「締め切り日・休日設定を更新」を押してください。")
             # 上のカレンダーの「休日にする」「別途決定」を変えたら、先生側の画面にも自動で反映する
             saved_holidays = parse_holiday_list(settings.get("特別休日", ""))
