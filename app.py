@@ -361,6 +361,31 @@ def commit_fixed_current():
     st.session_state["fixed_editor_gen"] = st.session_state.get("fixed_editor_gen", 0) + 1
 
 
+def fixed_extra_bar(words):
+    """
+    確定当直の1・2の表の下に、いつも見えている入力欄：医師条件にいない先生（前月だけいた先生・応援の先生など）の名前を足すと、
+    1・2の表の先生の欄で選べるようになる。表のマスに直接文字を打つことはできない（名前の打ち間違いを防ぐため、一覧から選ぶ形のまま）。
+    """
+    with st.container(key="fx_extra_bar"):
+        st.markdown("<style>.st-key-fx_extra_bar{border:1.5px dashed #b7c3d6;background:#f7f9fc;border-radius:10px;padding:8px 12px 4px}</style>"
+                    "<div style='font-weight:800;color:#24405f;font-size:.95rem'>✏️ 一覧にいない先生を足す"
+                    f"<span style='font-weight:500;color:#5b6472;font-size:.8rem;margin-left:8px'>{html_escape(words['who'])}、"
+                    "医師条件にいない先生の名前を入れると、1・2の表の先生の欄で選べるようになります</span></div>", unsafe_allow_html=True)
+        c_in, c_btn, c_note = st.columns([2.2, 1.6, 3.2], vertical_alignment="center")
+        with c_in:
+            st.text_input("先生の名前", key="fixed_extra_input", placeholder="例：佐藤", label_visibility="collapsed")
+        with c_btn:
+            st.button("表で選べるようにする", key="fixed_extra_add", on_click=add_fixed_extra_name, use_container_width=True)
+        with c_note:
+            extra = list(st.session_state.get("fixed_extra_names", []))
+            if extra:
+                st.markdown("<div style='font-size:.8rem;color:#5b6472'>足した先生：" + "".join(
+                    f"<span style='display:inline-block;background:#fff;border:1px solid #c5ccd6;border-radius:999px;padding:0 8px;margin:1px 3px;"
+                    f"color:#24405f;font-weight:700'>{html_escape(n)}</span>" for n in extra) + "</div>", unsafe_allow_html=True)
+            else:
+                st.caption(f"{words['cur_word']}の当直案の計算には入りません。2の表で選んだ場合は、応援の先生などとしてその枠を担当します。")
+
+
 def add_fixed_extra_name():
     """「表で選べるようにする」を押したとき：入力した名前を、確定当直の表で選べる名前に加える。"""
     name = clean_text(st.session_state.get("fixed_extra_input", ""))
@@ -521,11 +546,11 @@ def fixed_section_ui(restored_state, start, end, year, month, words, example, te
                                    label_visibility="collapsed")
         prev_note = st.container()
         prev_table = st.container()
-        prev_extra = st.container()
     with col2, st.container(key="fx_cur_box"):
         st.markdown(f"<div class='fx-h'><span class='fx-n o'>2</span>{words['cur_title']}<span class='fx-use o'>当直案にそのまま入る</span></div>",
                     unsafe_allow_html=True)
-        st.caption("担当がもう決まっている当直だけを入れます。NG日より優先されます。先生の欄をクリックすると、名前の一覧が出ます。")
+        st.caption("担当がもう決まっている当直だけを入れます。NG日より優先されます。先生の欄をクリックすると、名前の一覧が出ます。"
+                   "一覧にいない先生は、下の「✏️ 一覧にいない先生を足す」で名前を足します。")
         cur_table = st.container()
         with st.expander("📂 ファイル（CSV・Excel）から読み込む場合", expanded=False):
             st.caption(f"読み込んだファイルの、{words['cur_word']}の日付の分だけを、上の表に足します（入力済みの分は消えません）。")
@@ -533,6 +558,7 @@ def fixed_section_ui(restored_state, start, end, year, month, words, example, te
             st.download_button("📥 確定当直のひな形（Excel）をダウンロード", template_bytes, file_name="確定当直_ひな形.xlsx", mime=XLSX_MIME,
                                key="fixed_template_dl")
         cur_note = st.container()
+    fixed_extra_bar(words)   # 1・2の表の下：一覧にいない先生（今月いない先生・応援の先生）の名前を足す
 
     # 読み込んだファイル（新しく選んだときだけ使う）
     for which, f in (("prev", up_prev), ("cur", up_cur)):
@@ -569,16 +595,6 @@ def fixed_section_ui(restored_state, start, end, year, month, words, example, te
         st.caption(f"{words['prev_rows']}の日付が並んでいます（読み込んだ内容も入ります。ここで直すこともできます）。")
     out_prev = editor(prev_part, "fixed_prev_editor", prev_table, 300)
     prev_table.caption("同じ日・同じ枠を2人で担当した日は、表の下の「＋」で同じ日付の行を足して、もう1人を選んでください。")
-    with prev_extra:
-        # 前月（期間の前）だけ勤務した先生：困ったときに開く欄にする（医師条件の「➕ 先生を追加する」と混ざらないように）
-        with st.expander(f"選びたい先生が、名前の一覧に出てこないとき（{words['who']}）", expanded=False):
-            st.caption(f"医師条件にいない先生の名前を入れると、この表で選べるようになります（{words['cur_word']}の当直案の計算には入りません。"
-                       f"下の「2」の表で{words['cur_word']}の日付に選んだ場合は、応援の先生などとしてその枠を担当します）。")
-            c_in, c_btn = st.columns([3, 2], vertical_alignment="center")
-            with c_in:
-                st.text_input("先生の名前", key="fixed_extra_input", placeholder="例：佐藤", label_visibility="collapsed")
-            with c_btn:
-                st.button("表で選べるようにする", key="fixed_extra_add", on_click=add_fixed_extra_name, use_container_width=True)
     if not st.session_state.get("fixed_name_options"):
         cur_table.caption("先に下の「医師条件」に先生の名前を入れると、ここで名前を選べるようになります。")
     out_cur = editor(cur_part, "fixed_editor", cur_table, 420)
