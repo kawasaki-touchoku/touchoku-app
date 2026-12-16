@@ -31,7 +31,7 @@ DAY_GAP_COLUMN = '宿⇔日・日⇔日 間隔下限'
 DAY_GAP_TEMPLATE_DEFAULT = 2   # 新しいひな形の初めの値
 # 多め希望（できれば多めに入れる種類）。{列名: (選べる値1, 選べる値2)}。反対向きどうしを同じ列にして、両方は選べないようにする
 DOC_PREF_COLUMNS = {"病棟/外来 多め": ("病棟多め", "外来多め"), "宿直/日直 多め": ("宿直多め", "日直多め"), "平日/休日 多め": ("平日多め", "休日多め")}
-DOC_PREF_WEIGHT = 1200   # 多め希望の強さ（休日の偏りを減らす減点〈1000〉・希望日より強く、グループの△〈3000〉・枠の月3回まで〈4000〉より弱い）
+DOC_PREF_WEIGHT = 2900   # 多め希望の強さ（同じ枠をくり返さない減点・休日の偏りを減らす減点〈各1000〉・希望日より強く、グループの△〈3000〉・枠の月3回まで〈4000〉より弱い）
 
 
 def clean_text(value):
@@ -8004,7 +8004,7 @@ def doc_pref_terms(model, doctors, days, daily_active_shifts, shifts, staff_df, 
     多め希望の先生の回数は、全体の枠の数を月上限の比で分けた回数（月下限〜月上限の範囲）に保つよう減点する
     （減点は種類の加点より大きいので、多め希望のために回数が増えたり減ったりしない。種類の割合だけを寄せる）。
     回数の減点の強さは、その先生が選んだ多め希望の数×DOC_PREF_WEIGHT＋1（1回で取れる加点の最大より大きく、
-    1つだけ選んだ先生ではグループの△〈3000〉より弱い）。
+    1つだけ選んだ先生ではグループの△〈3000〉より弱い。2つ以上選んだ先生では△より強くなる）。
     """
     kinds = {"病棟多め": lambda d, s: s not in ANNUAL_OUT_SLOTS, "外来多め": lambda d, s: s in ANNUAL_OUT_SLOTS,
              "宿直多め": lambda d, s: s in NIGHT_SHIFTS, "日直多め": lambda d, s: s not in NIGHT_SHIFTS,
@@ -8116,7 +8116,7 @@ def soft_cap_terms(model, doctors, days, daily_active_shifts, shifts, soft_caps)
     return terms
 
 
-SLOT_REPEAT_PENALTY = 20   # 同じ枠の2回目以上1回ごとの減点（いちばん弱い。多め希望の加点・希望日・休日の偏りなどが先）
+SLOT_REPEAT_PENALTY = 1000   # 同じ枠の2回目以上1回ごとの減点（休日の偏りを減らす減点と同じ強さ。希望日〈100〜〉より強く、多め希望・△・枠の月3回までより弱い）
 
 
 def slot_repeat_terms(model, doctors, days, daily_active_shifts, shifts):
