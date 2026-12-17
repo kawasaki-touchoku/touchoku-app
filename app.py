@@ -10487,8 +10487,6 @@ with staff_box_roster:
                 (st.success if _co_msg[0] == "success" else st.error)(_co_msg[1])
 with staff_box_cond:
     step_header(3, "医師条件を調整する", "当直案の枠ができるだけ埋まるように、ここで医師条件を直します（直すと①の表示も同じ内容になります）", anchor="sec-cond")
-    st.info("下の表に先生ごとの条件を入力してください。セルをクリックして編集できます。")
-    st.caption("最初に表示される「型1」〜「型9」は、よくある条件の入力例です。名前の欄が型の中身です（例：型4＝A宿直・A日直・外来日直に入る先生）。実際の先生の名前に置き換え、回数などを調整して使ってください。行は「＋」で増やせます。")
     with st.expander("入力例：曜日・希望日・備考", expanded=False):
         st.markdown("""
 | 項目 | 入力方法・意味 |
