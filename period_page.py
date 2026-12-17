@@ -93,13 +93,6 @@ def staff_column_specs():
     return specs
 
 
-_normal_staff_legend_text = staff_legend_text
-
-
-def staff_legend_text():
-    return _normal_staff_legend_text().replace("月の", "期間全体の")
-
-
 
 
 # 途中保存は通常版と別のシートに保存する（通常版の途中保存とは混ざらない）

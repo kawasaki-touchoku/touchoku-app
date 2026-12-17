@@ -5062,14 +5062,6 @@ def staff_column_config(columns, as_index=False, show_ng=False, ng_width=None):
     return config
 
 
-def staff_legend_text():
-    return ("列名の意味：優先度＝希望優先度　宿⇔宿＝宿直と宿直の間に空ける日数（宿⇔宿 間隔下限）　宿⇔日・日⇔日＝日直がからむ勤務（日直→宿直・宿直→日直・日直→日直）の間に空ける日数（宿⇔日・日⇔日 間隔下限）　"
-            "月下限＝月の回数の目標（できるだけ確保）　"
-            "月上限＝月の回数の上限　休日上限＝休日の回数の上限　宿直上限・日直上限＝A・B・外来を合わせた上限　"
-            "A宿上限〜外日上限＝各枠（A宿直・B宿直・外来宿直・A日直・B日直・外来日直）の月の上限（空欄はできるだけ3回まで）　"
-            "病棟/外来 多め・宿直/日直 多め・平日/休日 多め＝その種類の当直を、できれば多めに入れる（月の回数は増えない）")
-
-
 # 医師条件の表（①・③）に、見るだけで出す「先生からのコメント」の列（専用URLから取り込んだもの。医師条件のデータには入れない）
 STAFF_COMMENT_COLUMN = "💬 先生からのコメント"
 STAFF_NAME_ECHO_COLUMN = "👤 名前（右端・見るだけ）"   # ③の入力用の表の右端にも名前を出す（右のほうの列を直すとき、どの先生の行か分かるように）
@@ -5261,7 +5253,6 @@ def staff_table(df, editable, show_ng=False, max_height=300, ng_width=None, comm
             out = st.dataframe(view, row_height=STAFF_ROW_HEIGHT, **kwargs)
         except TypeError:
             out = st.dataframe(view, **kwargs)
-    st.caption(staff_legend_text())
     return out
 
 
