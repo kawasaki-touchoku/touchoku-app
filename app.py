@@ -1828,7 +1828,16 @@ def min_gap_cell(row, limit, year, month):
     return f'<td class="sum gpc" title="{html_escape(tip)}"><span class="gpn">{gap}日</span></td>'
 
 
-GAP_BOX_CSS = ("<style>.st-key-gap_alert_box{border:1.5px solid #d9c4ea;background:#fbf8fd;border-radius:10px;padding:8px 14px 10px;margin-top:8px}"
+# 「⚠ アラートの基準」全体を1つの枠にまとめる（中の3つ：回数・当直の間隔・グループ内の差は、白い小さな枠）
+ALERT_BOX_CSS = ("<style>.st-key-alert_box{border:2px solid #e5a3a3;background:#fff6f6;border-radius:14px;padding:12px 16px 14px;gap:.55rem;margin:10px 0 14px}"
+                 ".alert-h{font-weight:900;color:#a61e1e;font-size:1.1rem;padding-bottom:4px;border-bottom:1.5px solid #f0c9c9}"
+                 ".alert-d{font-size:.84rem;color:#6a5a5a;line-height:1.6;margin:2px 0 2px}"
+                 ".st-key-alert_count_box{border:1px solid #ead6d6;background:#fff;border-radius:10px;padding:8px 14px 10px}"
+                 ".ac-h{font-weight:800;color:#b42318;font-size:.98rem;white-space:nowrap}.ac-d{font-size:.8rem;color:#6a7686}"
+                 ".st-key-alert_box [data-testid='stNumberInput'] input{padding-left:.6rem}</style>")
+
+
+GAP_BOX_CSS = ("<style>.st-key-gap_alert_box{border:1px solid #ead6d6;background:#fff;border-radius:10px;padding:8px 14px 16px;margin-top:2px}"
                ".gp-h{font-weight:800;color:#5b2d82;font-size:.98rem;white-space:nowrap}"
                ".gp-d{font-size:.8rem;color:#6a7686;line-height:1.7}"
                ".gp-p{display:inline-block;background:#ffe3e3;color:#b42318;border:1px solid #e03131;border-radius:999px;padding:0 8px;font-size:.75rem;font-weight:800;margin-right:6px}</style>")
@@ -1872,7 +1881,7 @@ def group_diff_cell(row):
     return (f'<td class="sum gdc" title="{html_escape(tip)}"><span class="gdp {"up" if up else "dn"}">{"▲ +" if up else "▼ −"}{abs(diff):g}</span></td>')
 
 
-GROUP_DIFF_BOX_CSS = ("<style>.st-key-group_diff_box{border:1.5px solid #c9d3e3;background:#f7f9fc;border-radius:10px;padding:8px 14px 10px;margin-top:8px}"
+GROUP_DIFF_BOX_CSS = ("<style>.st-key-group_diff_box{border:1px solid #ead6d6;background:#fff;border-radius:10px;padding:8px 14px 10px;margin-top:2px}"
                       ".gd-h{font-weight:800;color:#2f4a6d;font-size:.98rem;white-space:nowrap}"
                       ".gd-d{font-size:.8rem;color:#6a7686;line-height:1.7}"
                       ".gd-p{display:inline-block;border-radius:999px;padding:0 9px;font-size:.75rem;font-weight:800;white-space:nowrap;margin-right:6px}"
@@ -11231,25 +11240,25 @@ if len(staff_df) > 0:
             for _k2, _v2 in MATRIX_COUNT_ALERTS.items():
                 st.session_state[f"alert_{_k2}"] = _v2
 
-        # アラートの基準は、折りたたまずに常に表示する（控えめに：枠なし・上下の細い線だけ）
-        st.markdown("<style>.st-key-alert_box{border-top:1px solid #e3e7ee;border-bottom:1px solid #e3e7ee;padding:12px 4px 14px;gap:.5rem;margin:6px 0 10px}"
-                    ".alert-h{font-weight:700;color:#31333f;font-size:1rem}"
-                    ".alert-d{font-size:.84rem;color:#6a7686;line-height:1.6;margin:4px 0 6px}"
-                    ".st-key-alert_box [data-testid='stNumberInput'] input{padding-left:.6rem}</style>", unsafe_allow_html=True)
+        # アラートの基準は、折りたたまずに常に表示する。3つ（回数・当直の間隔・グループ内の差）を1つの枠にまとめる
+        st.markdown(ALERT_BOX_CSS, unsafe_allow_html=True)
         with st.container(key="alert_box"):
-            st.markdown("<div class='alert-h'>⚠ アラートの基準（回数が多い枠を赤く表示）</div>"
-                        "<div class='alert-d'>医師別の当直一覧の右端の回数が、この数以上になった枠を赤く囲みます。0にした項目はアラートを出しません。</div>",
+            st.markdown("<div class='alert-h'>⚠ アラートの基準</div>"
+                        "<div class='alert-d'>医師別の当直一覧で、気をつけたい先生に印をつける基準です。下の3つを、ここでまとめて決めます。0にした項目は印を出しません。</div>",
                         unsafe_allow_html=True)
-            _akeys = [_k for _k in MATRIX_COUNT_ALERTS if _k not in MATRIX_SIDE_ALERTS]   # グループ内の差・当直の間隔は、下の別の段
-            _spec = [1] * len(_akeys) + [0.5, 1.2]
-            try:
-                _acols = st.columns(_spec, vertical_alignment="bottom")
-            except TypeError:   # 古いStreamlitで vertical_alignment が使えない場合
-                _acols = st.columns(_spec)
-            for _col, _k in zip(_acols, _akeys):
-                _col.number_input(f"{MATRIX_ALERT_LABELS[_k]}（回以上）", min_value=0, max_value=31, step=1, key=f"alert_{_k}")
-            _acols[-1].button("初期設定に戻す", key="alert_reset", on_click=_reset_alerts,
-                              help="宿直4回以上・休日3回以上・当直の間隔2日以下・グループ内の差（中央値との差）1回以上に戻します（ほかは0＝アラートなし）")
+            with st.container(key="alert_count_box"):
+                st.markdown("<span class='ac-h'>🔴 当直の回数が多い</span>　<span class='ac-d'>右端の回数が、この数以上になった枠を赤く囲みます</span>",
+                            unsafe_allow_html=True)
+                _akeys = [_k for _k in MATRIX_COUNT_ALERTS if _k not in MATRIX_SIDE_ALERTS]   # グループ内の差・当直の間隔は、下の別の段
+                _spec = [1] * len(_akeys) + [0.5, 1.2]
+                try:
+                    _acols = st.columns(_spec, vertical_alignment="bottom")
+                except TypeError:   # 古いStreamlitで vertical_alignment が使えない場合
+                    _acols = st.columns(_spec)
+                for _col, _k in zip(_acols, _akeys):
+                    _col.number_input(f"{MATRIX_ALERT_LABELS[_k]}（回以上）", min_value=0, max_value=31, step=1, key=f"alert_{_k}")
+                _acols[-1].button("初期設定に戻す", key="alert_reset", on_click=_reset_alerts,
+                                  help="宿直4回以上・休日3回以上・当直の間隔2日以下・グループ内の差（中央値との差）1回以上に戻します（ほかは0＝アラートなし）")
             gap_alert_setting_ui()    # ⏱ 当直の間隔（ほかのアラートとは別の段）
             group_diff_setting_ui()   # 👥 グループ内の差（ほかのアラートとは別の段）
         alert_limits = {_k: int(st.session_state.get(f"alert_{_k}", _v) or 0) for _k, _v in MATRIX_COUNT_ALERTS.items()}
