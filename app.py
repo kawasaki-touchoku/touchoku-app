@@ -5436,7 +5436,16 @@ def staff_copy_ui(staff_df, year, month):
         return
     rows = {clean_text(r["先生の名前"]): r for _, r in staff_df.iterrows()}
     gen = "\u200b" * st.session_state.get("staff_edit_gen", 0)
-    c_btn, c_undo = st.columns([1.3, 2.7])
+    # 目立つ帯：青いボタン＋ひとこと説明（押すと、写すもと・写す先・項目を選ぶ画面が開く）
+    st.markdown("""<style>
+.st-key-copy_bar{background:#e7f5ff;border:2px solid #74c0fc;border-radius:12px;padding:10px 14px}
+.st-key-copy_bar [data-testid="stPopover"] button{background:#1c7ed6;color:#fff;border:none;font-weight:800;font-size:1.02rem;
+  min-height:2.8rem;box-shadow:0 2px 6px rgba(28,126,214,.3)}
+.st-key-copy_bar [data-testid="stPopover"] button:hover{background:#1971c2;color:#fff}
+.st-key-copy_bar [data-testid="stPopover"] button p{color:#fff;font-weight:800;font-size:1.02rem}
+</style>""", unsafe_allow_html=True)
+    bar = st.container(key="copy_bar")
+    c_btn, c_undo = bar.columns([1.4, 2.6], vertical_alignment="center")
     with c_btn:
         box = st.popover("📋 条件をほかの先生に写す" + gen, use_container_width=True) if hasattr(st, "popover") \
             else st.expander("📋 条件をほかの先生に写す" + gen)
@@ -5482,6 +5491,9 @@ def staff_copy_ui(staff_df, year, month):
         after = st.session_state.get("staff_copy_after")
         if after and st.session_state.get("staff_copy_undo") and after == st.session_state.get("staff_current_csv"):
             st.button("↩ 写す前に戻す", key="copy_undo", on_click=staff_copy_undo, args=(year, month))
+        else:
+            st.markdown("<div style='font-size:.85rem;color:#1c4f7a;line-height:1.5'><b>できあがった先生の条件</b>（回数・上限・間隔など）を、"
+                        "ほかの先生に<b>まとめて写せます</b>。名前・NG日・希望日は写しません。</div>", unsafe_allow_html=True)
     msg = st.session_state.pop("staff_copy_message", None)
     if msg:
         (st.success if msg[0] == "success" else st.error)(msg[1])
