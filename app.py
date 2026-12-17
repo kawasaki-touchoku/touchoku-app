@@ -386,6 +386,15 @@ def fixed_extra_bar(words):
                 st.caption(f"{words['cur_word']}の当直案の計算には入りません。2の表で選んだ場合は、応援の先生などとしてその枠を担当します。")
 
 
+def uncount_switch_value(key, locked_days):
+    """「別途決定の日の当直は、月の回数に数えない」の今の値（別途決定の日がないときは False。まだ押していなければオン）。"""
+    if not locked_days:
+        return False
+    if key not in st.session_state:
+        st.session_state[key] = True
+    return bool(st.session_state.get(key, True))
+
+
 def locked_uncount_switch(key, locked_labels):
     """
     「別途決定」の日（年末年始など）の当直を、月の回数に数えないスイッチ（目立つ枠で出す）。別途決定の日があるときだけ出す。
@@ -403,7 +412,11 @@ def locked_uncount_switch(key, locked_labels):
         st.markdown("<div style='font-weight:900;color:#c25e00;font-size:1.05rem;margin-bottom:2px'>🎍 年末年始などの「別途決定」の日の当直の数え方</div>"
                     f"<div style='font-size:.85rem;color:#5b4a2e;margin-bottom:6px'>別途決定の日：<b>{html_escape('・'.join(locked_labels))}</b></div>",
                     unsafe_allow_html=True)
+        if key not in st.session_state:
+            st.session_state[key] = True   # 別途決定の日があるときは、最初からオン（オフにすると、ふだんどおり数える）
         on = st.toggle("別途決定の日の当直は、月の回数に数えない", key=key)
+        st.markdown("<div style='font-size:.8rem;color:#6a5a3e'>別途決定の日は、上の「休日と別途決定の日の設定」のカレンダーで選びます。</div>",
+                    unsafe_allow_html=True)
         if on:
             st.markdown("<div style='font-size:.85rem;color:#1e6b3a;font-weight:700'>✅ オン：別途決定の日に入った当直（確定当直）は、前月の当直と同じ扱いにします。"
                         "月上限・月下限・休日上限・枠ごとの上限などは、それ以外の日だけで数えます。勤務間隔は守ります。</div>",
@@ -4506,7 +4519,8 @@ def work_state_restore():
         st.session_state[f"hol_{y}_{m}_{int(d)}"] = True
     for d in data.get("locked", []):
         st.session_state[f"lock_{y}_{m}_{int(d)}"] = True
-    st.session_state[f"uncount_locked_{y}_{m}"] = bool(data.get("uncount_locked"))
+    if "uncount_locked" in data and data.get("locked"):   # 古い途中保存（スイッチがなかったころ）・別途決定のない保存は入れない＝最初からオン
+        st.session_state[f"uncount_locked_{y}_{m}"] = bool(data.get("uncount_locked"))
     st.session_state[f"next_month_special_holiday_{y}_{m}"] = bool(data.get("next_special"))
     for name, cv in (data.get("comments") or {}).items():
         if isinstance(cv, (list, tuple)) and cv and str(cv[0]).strip():
@@ -10335,8 +10349,11 @@ with st.container(key="special_holiday_calendar"):
                                    help="年末年始など、別の方法で当番を決める日です。この日は当直案を作らず、先生の専用URLの画面でもNGを入力できなくなります。"):
                         locked_days.append(day)
 
-# 🎍 別途決定の日（年末年始など）の当直を、月の回数に数えるかどうか（別途決定の日があるときだけ出る）
-uncount_locked = locked_uncount_switch(f"uncount_locked_{year}_{month}", [f"{month}/{d}" for d in sorted(locked_days)])
+# 🎍 別途決定の日（年末年始など）の当直を、月の回数に数えるかどうか。スイッチは③ 医師条件の表のすぐ上に出す（別途決定の日があるときだけ）。
+# ここでは値だけ読む（スイッチを押すと画面が作り直されるので、ここで読む値はいつも最新）。最初はオン
+uncount_key = f"uncount_locked_{year}_{month}"
+uncount_labels = [f"{month}/{d}" for d in sorted(locked_days)]
+uncount_locked = uncount_switch_value(uncount_key, locked_days)
 
 next_month_first = datetime.date(year, month, calendar.monthrange(year, month)[1]) + datetime.timedelta(days=1)
 next_month_first_label = f"{next_month_first.year}/{next_month_first.month}/1（{WEEKDAYS_JA[next_month_first.weekday()]}）"
@@ -10441,7 +10458,7 @@ with st.container(key="fixed_section"):
 - 前月だけ勤務した先生など、医師条件にいない先生は、1・2の表の下の「✏️ 一覧にいない先生を足す」で名前を入れると選べます。
 - 同じ日・同じ枠を2人以上で担当する場合は、同じ日付の行を足して、もう1人を選びます。ファイルで `佐藤、鈴木` のように「、」で区切って入れた場合は、読み込むと自動で2行に分かれます。
 - 今月の平日に日直を入力する場合は、先に上のカレンダーでその日を「休日にする」にしてください。
-- 「別途決定」にした日（年末年始など）の当番が決まったら、2に入れておくと、当直案と一覧に表示され、前後の勤務間隔の計算にも使われます。上のカレンダーの下の「🎍 別途決定の日の当直は、月の回数に数えない」をオンにすると、その当直は月上限・休日上限などの回数に数えません（勤務間隔は守ります）。
+- 「別途決定」にした日（年末年始など）の当番が決まったら、2に入れておくと、当直案と一覧に表示され、前後の勤務間隔の計算にも使われます。③ 医師条件の表の上の「🎍 別途決定の日の当直は、月の回数に数えない」がオン（最初はオン）のときは、その当直は月上限・休日上限などの回数に数えません（勤務間隔は守ります）。
 - ほかの勤務は、決まっている当直から「宿⇔宿 間隔下限」（日直がからむ組み合わせは「宿⇔日・日⇔日 間隔下限」）以上あけて自動で入れます。
 
 **今月の同じ日・同じ枠を指定した場合、2への入力と「希望優先度100以上」での指定は、どちらも固定され、計算上の扱いは基本的に同じです。両方に入力する必要はありません。**
@@ -10654,6 +10671,7 @@ with staff_box_cond:
     group_rules = group_rules_ui(restored_state, year, month, staff_is_template)   # 👥 グループの設定（任意）
     st.caption("先生の名前は、ほかの先生と重ならない表記にしてください。")
 
+    locked_uncount_switch(uncount_key, uncount_labels)   # 🎍 別途決定の日の当直を、月の回数に数えない（別途決定の日があるときだけ）
     staff_box_copy = st.container()   # 📋 条件をほかの先生に写す（表のすぐ上。中身は表を読んだあとで入れる）
     edited_df = staff_table(base_df, editable=True, comments=imported_comments(year, month))   # 先生からのコメントは見るだけで出す
 
