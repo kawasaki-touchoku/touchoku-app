@@ -159,12 +159,12 @@ def validate_fixed_inputs(df, doctors, year, month, holidays=None):
     return period_validate_fixed_inputs(df, doctors, P, holidays)
 
 
-def generate_shift(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None):
-    return period_generate_shift(P, staff_df, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance)
+def generate_shift(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None, uncount_locked=False):
+    return period_generate_shift(P, staff_df, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance, uncount_locked=uncount_locked)
 
 
-def probe_shortage_slots(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, locked_days=(), annual_balance=None, runs=PROBE_RUNS, current=None):
-    return period_probe_shortage_slots(P, staff_df, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, locked_days, annual_balance, runs=runs, current=current)
+def probe_shortage_slots(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, locked_days=(), annual_balance=None, runs=PROBE_RUNS, current=None, uncount_locked=False):
+    return period_probe_shortage_slots(P, staff_df, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, locked_days, annual_balance, runs=runs, current=current, uncount_locked=uncount_locked)
 
 
 def build_duty_matrix(df_result, staff_df, year, month, custom_holidays, next_month_special_holiday=False, comments=None, gap_blocked=None):
@@ -469,7 +469,7 @@ def work_state_restore():
         return
     y, m = int(data["year"]), int(data["month"])
     for key in list(st.session_state.keys()):
-        if key.startswith(("ng_", "hol_", "lock_", "next_month_special_holiday_", "shortage_priority_")):
+        if key.startswith(("ng_", "hol_", "lock_", "uncount_locked_", "next_month_special_holiday_", "shortage_priority_")):
             del st.session_state[key]
     st.session_state["sel_year"] = y
     st.session_state["sel_month"] = m
@@ -479,6 +479,7 @@ def work_state_restore():
         st.session_state[f"hol_{y}_{m}_{int(d)}"] = True
     for d in data.get("locked", []):
         st.session_state[f"lock_{y}_{m}_{int(d)}"] = True
+    st.session_state[f"uncount_locked_{y}_{m}"] = bool(data.get("uncount_locked"))
     st.session_state[f"next_month_special_holiday_{y}_{m}"] = bool(data.get("next_special"))
     for name, cv in (data.get("comments") or {}).items():
         if isinstance(cv, (list, tuple)) and cv and str(cv[0]).strip():
@@ -886,6 +887,9 @@ with st.container(key="special_holiday_calendar"):
                                    help="年末年始など、別の方法で当番を決める日です。この日は当直案を作らず、先生の専用URLの画面でもNGを入力できなくなります。"):
                         locked_days.append(day)
 
+# 🎍 別途決定の日（年末年始など）の当直を、期間の回数に数えるかどうか（別途決定の日があるときだけ出る）
+uncount_locked = locked_uncount_switch(f"uncount_locked_{year}_{month}", [P.label(d) for d in sorted(locked_days)])
+
 next_month_first = datetime.date(year, month, calendar.monthrange(year, month)[1]) + datetime.timedelta(days=1)
 next_month_first_label = f"{next_month_first.year}/{next_month_first.month}/1（{WEEKDAYS_JA[next_month_first.weekday()]}）"
 month_last = next_month_first - datetime.timedelta(days=1)
@@ -988,10 +992,10 @@ with st.container(key="fixed_section"):
 - **1 期間の前の当直**は、実際に行われた当直です。期間の初めの勤務間隔の確認だけに使い、当直案には入りません。前月の掲示用Excel（手直ししたものでも可）を読み込むと、期間の前の分が表に入ります。
 - **2 期間中の決まっている当直**は、当直案にそのまま入ります。NG日や翌日PM duty（宿直を外す曜日）よりも優先され、回数の上限を超える場合も、そのまま入ります。
 - 担当する先生は、表の先生の欄をクリックすると出る一覧（医師条件の名前）から選びます。未確定の枠は空欄で構いません。
-- 期間の前だけ勤務した先生など、医師条件にいない先生は、1の表の下の「選びたい先生が、名前の一覧に出てこないとき」で名前を入れると選べます。
+- 期間の前だけ勤務した先生など、医師条件にいない先生は、1・2の表の下の「✏️ 一覧にいない先生を足す」で名前を入れると選べます。
 - 同じ日・同じ枠を2人以上で担当する場合は、同じ日付の行を足して、もう1人を選びます。
 - 期間中の平日に日直を入力する場合は、先に上のカレンダーでその日を「休日にする」にしてください。
-- 「別途決定」にした日（年末年始など）の当番が決まったら、2に入れておくと、当直案と一覧に表示され、前後の勤務間隔の計算にも使われます。
+- 「別途決定」にした日（年末年始など）の当番が決まったら、2に入れておくと、当直案と一覧に表示され、前後の勤務間隔の計算にも使われます。上のカレンダーの下の「🎍 別途決定の日の当直は、月の回数に数えない」をオンにすると、その当直は月上限・休日上限などの回数に数えません（勤務間隔は守ります）。
 
 **期間中の同じ日・同じ枠を指定した場合、2への入力と「希望優先度100以上」での指定は、どちらも固定され、計算上の扱いは基本的に同じです。両方に入力する必要はありません。**
         """)
@@ -1663,6 +1667,7 @@ work_snapshot = {
     "year": year, "month": month,
     "holidays": sorted(int(d) for d in custom_holidays),
     "locked": sorted(int(d) for d in locked_days),
+    "uncount_locked": bool(uncount_locked),   # 別途決定の日の当直を、月の回数に数えない
     "next_special": bool(next_month_special_holiday),
     "multi": [[_day_label(d), s, int(c)] for (d, s), c in multi_slots_dict.items()],
     "extra": extra,
@@ -1718,12 +1723,12 @@ if fixed_input_errors:
         create_bar_show("<div class='cb-res bad'>⚠ 確定当直の入力に誤りがあります。赤い表示を確認してください。</div>")
     st.stop()
 current_signature = (input_signature(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority), tuple(sorted(locked_days)),
-                     json.dumps(annual_balance, ensure_ascii=False, sort_keys=True))
+                     json.dumps(annual_balance, ensure_ascii=False, sort_keys=True), bool(uncount_locked))
 # 🎲 実際に作って確かめる（「④ 当直の枠は足りそう？」の見通しのすぐ下）：医師条件の表を直しながら押せる。
 # 今の条件で作った当直案があれば、そこから計算を始める（条件を変えたあとなら、使わない）
 with probe_slot:
     probe_panel(lambda runs: probe_shortage_slots(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df,
-                                                  next_month_special_holiday, locked_days, annual_balance, runs=runs,
+                                                  next_month_special_holiday, locked_days, annual_balance, runs=runs, uncount_locked=uncount_locked,
                                                   current=st.session_state.get('generated_df') if st.session_state.get('generated_signature') == current_signature else None),
                 current_signature)
 if 'generated_df' in st.session_state and st.session_state.get('generated_signature') != current_signature:
@@ -1746,7 +1751,7 @@ if len(staff_df) > 0:
     if create_clicked:
         with st.spinner("当直案を計算中…（通常は最大60秒、不足枠の確認を含む場合は計算時間が最大75秒です）"):
             try:
-                df_result, success, error_reasons, past_worked_dates, future_worked_dates = generate_shift(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance=annual_balance)
+                df_result, success, error_reasons, past_worked_dates, future_worked_dates = generate_shift(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance=annual_balance, uncount_locked=uncount_locked)
 
                 if df_result is not None:
                     st.session_state['generated_signature'] = current_signature
@@ -1794,6 +1799,8 @@ if len(staff_df) > 0:
         gap_blocked = external_gap_blocked(staff_df, past_worked_dates, future_worked_dates, num_days, P.date)
         matrix_days, matrix_rows = build_duty_matrix(df_result, staff_df, year, month, custom_holidays, next_month_special_holiday,
                                                      comments=imported_comments(year, month), gap_blocked=gap_blocked)
+        if uncount_locked:   # 別途決定の日の当直は回数に数えない：回数の欄から引いて、合計に（＋n）と出す
+            matrix_uncount_locked(matrix_days, matrix_rows, locked_days)
         missing_total = shortage_total(matrix_days)
         # 下の帯の「当直案を作成」ボタンの横に、結果のまとめを出す
         _t = remote_now()[-8:-3]

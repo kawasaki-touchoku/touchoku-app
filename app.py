@@ -386,6 +386,35 @@ def fixed_extra_bar(words):
                 st.caption(f"{words['cur_word']}の当直案の計算には入りません。2の表で選んだ場合は、応援の先生などとしてその枠を担当します。")
 
 
+def locked_uncount_switch(key, locked_labels):
+    """
+    「別途決定」の日（年末年始など）の当直を、月の回数に数えないスイッチ（目立つ枠で出す）。別途決定の日があるときだけ出す。
+    オンにすると、別途決定の日の確定当直は前月の当直と同じ扱い：月上限・月下限・休日上限・枠ごとの上限・宿直/日直上限・
+    休日の偏り・多め希望などの回数には数えない。勤務間隔だけは守る。
+    """
+    if not locked_labels:
+        return False
+    with st.container(key="uncount_box"):
+        st.markdown("""<style>
+.st-key-uncount_box{background:#fff8e6;border:3px solid #f08c00;border-radius:14px;padding:12px 16px 16px;margin:8px 0 14px;
+  box-shadow:0 2px 8px rgba(240,140,0,.18)}
+.st-key-uncount_box [data-testid="stCheckbox"] label p{font-size:1.08rem;font-weight:800;color:#7a3d00}
+</style>""", unsafe_allow_html=True)
+        st.markdown("<div style='font-weight:900;color:#c25e00;font-size:1.05rem;margin-bottom:2px'>🎍 年末年始などの「別途決定」の日の当直の数え方</div>"
+                    f"<div style='font-size:.85rem;color:#5b4a2e;margin-bottom:6px'>別途決定の日：<b>{html_escape('・'.join(locked_labels))}</b></div>",
+                    unsafe_allow_html=True)
+        on = st.toggle("別途決定の日の当直は、月の回数に数えない", key=key)
+        if on:
+            st.markdown("<div style='font-size:.85rem;color:#1e6b3a;font-weight:700'>✅ オン：別途決定の日に入った当直（確定当直）は、前月の当直と同じ扱いにします。"
+                        "月上限・月下限・休日上限・枠ごとの上限などは、それ以外の日だけで数えます。勤務間隔は守ります。</div>",
+                        unsafe_allow_html=True)
+        else:
+            st.markdown("<div style='font-size:.85rem;color:#6a5a3e'>オフ：別途決定の日の当直も、ふだんどおり月の回数に数えます。"
+                        "年始に当直が多く入っていて、そのあとがいつもの医師条件で入れにくいときはオンにします。</div>",
+                        unsafe_allow_html=True)
+    return on
+
+
 def add_fixed_extra_name():
     """「表で選べるようにする」を押したとき：入力した名前を、確定当直の表で選べる名前に加える。"""
     name = clean_text(st.session_state.get("fixed_extra_input", ""))
@@ -1465,6 +1494,31 @@ def build_duty_matrix(df_result, staff_df, year, month, custom_holidays, next_mo
     return days, rows
 
 
+def matrix_uncount_locked(days, rows, uncounted):
+    """
+    「別途決定の日の当直は、月の回数に数えない」のとき：医師別の表の回数の欄から、別途決定の日の分を引く。
+    引いた数は row['unc_total'] に入れて、合計の欄に「（＋n）」と出す。
+    """
+    uncounted = set(uncounted)
+    for i, info in enumerate(days):
+        if i + 1 not in uncounted:
+            continue
+        for row in rows:
+            cell = row['cells'][i] if i < len(row['cells']) else {}
+            if cell.get('type') != 'shift':
+                continue
+            assigned = [x for x in str(cell.get('text', '')).split('/') if x]
+            n = len(assigned)
+            cell['unc'] = True   # 回数に数えない当直（別途決定の日）。この日どうしの間隔は「最小間隔」で見ない
+            row['holiday' if info['holiday'] else 'weekday'] -= n
+            row['night'] -= sum(1 for s in assigned if s in NIGHT_SHIFTS)
+            row['day'] -= sum(1 for s in assigned if s in DAY_SHIFTS)
+            row['ward'] -= sum(1 for s in assigned if s in MATRIX_WARD_SHIFTS)
+            row['outpatient'] -= sum(1 for s in assigned if s in MATRIX_OUTPATIENT_SHIFTS)
+            row['total'] -= n
+            row['unc_total'] = row.get('unc_total', 0) + n
+
+
 SLOT_SHORT_LABELS = {"A宿直": "A宿", "B宿直": "B宿", "外来宿直": "外宿", "A日直": "A日", "B日直": "B日", "外来日直": "外日"}
 
 
@@ -1720,6 +1774,9 @@ def annotate_min_gap(rows, year, month, past_worked, limit):
             items = [(max(prev), None)] + items   # 前月末のいちばん新しい当直（表には出ない）
         # 間隔＝あいだに空いた日数（医師条件の「間隔下限」と同じ数え方。12/5の次が12/8なら2日）
         pairs = [((b - a).days - 1, a, b, ia, ib) for (a, ia), (b, ib) in zip(items, items[1:])]
+        # 別途決定の日どうし（回数に数えないとき）の間隔は、別の方法で決めた当番なので見ない
+        cells_ = row.get('cells', [])
+        pairs = [p for p in pairs if not (p[3] is not None and p[4] is not None and cells_[p[3]].get('unc') and cells_[p[4]].get('unc'))]
         if not pairs:
             continue
         gap, a, b, _, _ = min(pairs, key=lambda x: (x[0], x[1]))
@@ -1931,6 +1988,7 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
 .dm td.extsum{font-size:11px;color:#6a7686;font-weight:700}
 .dmfit .dm .extag{margin-left:2px;padding:0 3px;font-size:8.5px;line-height:12px}.dmfit .dm td.extnm{text-overflow:clip}
 .dm-extnote{font-size:12px;color:#5b6472;margin:-4px 0 8px}
+.dm td.sum small.unc{font-size:10px;color:#a05a00;font-weight:800;margin-left:1px;white-space:nowrap}
 /* 未提出の先生の行（先生用のURLの画面のNG日だけの表） */
 .dm tr.nosub td{background-color:#eef0f3 !important}.dm tr.nosub td.nm{color:#8a94a6}
 .dm .nstag{display:inline-block;margin-left:4px;padding:0 5px;border-radius:999px;background:#fff;border:1px solid #c5ccd6;color:#6a7686;font-size:10px;font-weight:700;vertical-align:middle}
@@ -2034,7 +2092,9 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
             (f'<td class="sum" style="{count_cell_css(key, False)}background:#ffd8d8;color:#c0392b;font-weight:800;box-shadow:inset 0 0 0 2px #e03131" '
              f'title="{MATRIX_ALERT_LABELS[key]}が{(alerts or MATRIX_COUNT_ALERTS).get(key)}回以上です">⚠{row[key]}</td>')
             if count_is_alert(key, row[key], alerts) else
-            f'<td class="sum" style="{count_cell_css(key, False)}">{row[key]}</td>'
+            f'<td class="sum" style="{count_cell_css(key, False)}">{row[key]}'
+            + (f'<small class="unc" title="別途決定の日の当直（月の回数には数えない）">（＋{row["unc_total"]}）</small>'
+               if key == 'total' and row.get('unc_total') else '') + '</td>'
             for key, _ in ([] if ng_only else MATRIX_COUNT_COLUMNS)) + (min_gap_cell(row, gap_limit, year, month) if show_gap else '')
             + (group_diff_cell(row) if show_gd else '') + '</tr>')
         body.append(''.join(tr))
@@ -3004,8 +3064,9 @@ def close_fixed_duty_warnings(name, worked, past, future, night_gap, day_gap, in
     return out
 
 
-def audit_schedule(result, staff, year, month, holidays, multi, past, future, next_month_special_holiday=False):
+def audit_schedule(result, staff, year, month, holidays, multi, past, future, next_month_special_holiday=False, uncounted=()):
     warnings = []
+    uncounted = set(uncounted)   # 回数に数えない日（別途決定の日の当直を数えないとき）
     for _, row in staff.iterrows():
         name = row['先生の名前']
         worked = []; counts = dict.fromkeys(ALL_SHIFT_TYPES, 0); hol_count = 0
@@ -3016,8 +3077,10 @@ def audit_schedule(result, staff, year, month, holidays, multi, past, future, ne
             for slot in ALL_SHIFT_TYPES:
                 if name not in [n.strip() for n in re.split('[、,]', str(r[slot]))]:
                     continue
-                worked.append((dt, duty_kind(slot))); counts[slot] += 1
-                hol_count += int(r['平日/休日'] == '休日')
+                worked.append((dt, duty_kind(slot)))
+                if dt.day not in uncounted:
+                    counts[slot] += 1
+                    hol_count += int(r['平日/休日'] == '休日')
                 kind = ng.get(dt.day, 'OK')
                 night = slot in NIGHT_SHIFTS
                 if kind == '全NG' or (kind == '宿NG' and night) or (kind == '日NG' and not night):
@@ -3054,12 +3117,16 @@ def add_type_cap(model, worked, forced_vars, cap, bound):
     model.Add(sum(worked) <= cap + extra)
 
 
-def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None, probe_seed=None, probe_hint=frozenset()):
+def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None, probe_seed=None, probe_hint=frozenset(), uncount_locked=False):
     # probe_seed：🎲 空きやすい枠の種類を調べるときだけ渡す（全部埋まる案の計算は飛ばし、優先順位を同じ＋ランダムにして、枠の種類ごとの空き枠の数だけ返す）
     # probe_hint：今の当直案 {(日, 先生, 枠)}（計算の出発点にする）
     locked_days = set(locked_days)   # 「別途決定」の日：別の方法で当番を決めるので、ここでは割り当てない（確定当直だけ残す）
     _, num_days = calendar.monthrange(target_year, target_month)
     days = range(1, num_days + 1)
+    # 回数に数える日：「別途決定の日の当直は、月の回数に数えない」（uncount_locked）のときは、別途決定の日を除く。
+    # 別途決定の日の確定当直は、前月の当直と同じように勤務間隔にだけ使う（月上限・休日上限・枠ごとの上限・多め希望などには数えない）
+    cdays = [d for d in days if not (uncount_locked and d in locked_days)]
+    cset = set(cdays)
 
     def is_holiday(d):
         return is_holiday_date(datetime.date(target_year, target_month, d), target_year, target_month, custom_holidays)
@@ -3172,7 +3239,7 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
         return max(multi_slots_dict.get((d, s), 1) - len(outside_fixed.get((d, s), [])), fixed_docs_count)
 
     def total_cap(doc):
-        return max(max_shifts_total[doc], len(absolute_req_days[doc]) + len(absolute_req_specific[doc]))
+        return max(max_shifts_total[doc], sum(1 for d in absolute_req_days[doc] if d in cset) + sum(1 for d, _ in absolute_req_specific[doc] if d in cset))
 
     # ------------------------------------------------------------------
     # 通常計算と不足許容計算で共通の条件。
@@ -3221,7 +3288,7 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
 
             # 枠ごとの上限
             for s_type in ALL_SHIFT_TYPES:
-                active_days = [d for d in days if s_type in daily_active_shifts[d]]
+                active_days = [d for d in cdays if s_type in daily_active_shifts[d]]
                 if not active_days or s_type in soft_caps[doc]:   # 空欄の枠は決まりにせず、目的の減点で「できれば3回まで」にする
                     continue
                 worked = [x[(d, doc, s_type)] for d in active_days]
@@ -3233,21 +3300,21 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
                 cap = group_caps[doc].get(col)
                 if cap is None:
                     continue
-                worked = [x[(d, doc, s)] for d in days for s in daily_active_shifts[d] if s in slots]
+                worked = [x[(d, doc, s)] for d in cdays for s in daily_active_shifts[d] if s in slots]
                 if not worked:
                     continue
-                forced_vars = [x[(d, doc, s)] for d in days for s in daily_active_shifts[d] if s in slots
+                forced_vars = [x[(d, doc, s)] for d in cdays for s in daily_active_shifts[d] if s in slots
                                and ((d, s) in absolute_req_specific[doc] or d in absolute_req_days[doc])]
                 add_type_cap(model, worked, forced_vars, cap, num_days)
 
             # 月間上限
-            all_vars = [x[(d, doc, s)] for d in days for s in daily_active_shifts[d]]
+            all_vars = [x[(d, doc, s)] for d in cdays for s in daily_active_shifts[d]]
             model.Add(sum(all_vars) <= total_cap(doc))
             worked_all[doc] = all_vars
 
             # 休日上限
-            hol_vars = [x[(d, doc, s)] for d in days if is_holiday(d) for s in daily_active_shifts[d]]
-            abs_hol_count = sum(1 for d in absolute_req_days[doc] if is_holiday(d)) + sum(1 for d, _ in absolute_req_specific[doc] if is_holiday(d))
+            hol_vars = [x[(d, doc, s)] for d in cdays if is_holiday(d) for s in daily_active_shifts[d]]
+            abs_hol_count = sum(1 for d in absolute_req_days[doc] if is_holiday(d) and d in cset) + sum(1 for d, _ in absolute_req_specific[doc] if is_holiday(d) and d in cset)
             model.Add(sum(hol_vars) <= max(max_hol_shifts_per_doc[doc], abs_hol_count))
             holiday_worked[doc] = hol_vars
 
@@ -3317,17 +3384,17 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
                 objective_terms.append(shifts[(d, doc, s_name)] * weight)
 
     # グループの設定で△（できれば入れない）の枠は、入れるたびに減点する（人が足りないときだけ入る）
-    objective_terms += group_avoid_terms(doctors, days, daily_active_shifts, shifts, staff_df)
+    objective_terms += group_avoid_terms(doctors, cdays, daily_active_shifts, shifts, staff_df)
     # 枠ごとの上限が空欄の枠は、できれば3回まで（1つの枠に偏らないように）
-    objective_terms += soft_cap_terms(model, doctors, days, daily_active_shifts, shifts, soft_caps)
-    objective_terms += slot_repeat_terms(model, doctors, days, daily_active_shifts, shifts)   # なるべくいろいろな枠に
+    objective_terms += soft_cap_terms(model, doctors, cdays, daily_active_shifts, shifts, soft_caps)
+    objective_terms += slot_repeat_terms(model, doctors, cdays, daily_active_shifts, shifts)   # なるべくいろいろな枠に
     # 回数の勾配：枠に余裕があるとき、グループごとに回数を多め・少なめにする（対象外のグループは入れない）
     objective_terms += group_level_terms(model, doctors, worked_all, staff_df)
     # 多め希望（病棟/外来・宿直/日直・平日/休日）：希望の種類に寄せる（月の回数は増やさない）
-    objective_terms += doc_pref_terms(model, doctors, days, daily_active_shifts, shifts, staff_df, is_holiday, required_count,
+    objective_terms += doc_pref_terms(model, doctors, cdays, daily_active_shifts, shifts, staff_df, is_holiday, required_count,
                                       lambda doc: min_shifts_total[doc], total_cap)
     # 年間の回数（1か月あたり）をそろえる（年間の当直回数を読み込み、反映するにしたときだけ）
-    objective_terms += add_annual_balance_terms(model, doctors, days, daily_active_shifts, is_holiday, required_count,
+    objective_terms += add_annual_balance_terms(model, doctors, cdays, daily_active_shifts, is_holiday, required_count,
                                                 worked_all, holiday_worked, shifts, annual_balance)
     model.Maximize(sum(objective_terms) - max_hol_shifts * 1000)
 
@@ -3397,7 +3464,7 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
         excess_bound = len(r_excess) * len(doctors)
         relax_model.Minimize(missing_score * (excess_bound + 1) + sum(r_excess))
         # 枠ごとの上限が空欄の枠（できれば3回まで）の、4回目以上の分（2段目で減らす）
-        relax_soft_terms = soft_cap_terms(relax_model, doctors, days, daily_active_shifts, r_shifts, soft_caps)
+        relax_soft_terms = soft_cap_terms(relax_model, doctors, cdays, daily_active_shifts, r_shifts, soft_caps)
 
         relax_solver = cp_model.CpSolver()
         relax_solver.parameters.max_time_in_seconds = 15.0
@@ -3496,7 +3563,7 @@ def summarize_probe(results, runs, ref=None):
 
 
 def probe_shortage_slots(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None,
-                         next_month_special_holiday=False, locked_days=(), annual_balance=None, runs=PROBE_RUNS, current=None):
+                         next_month_special_holiday=False, locked_days=(), annual_balance=None, runs=PROBE_RUNS, current=None, uncount_locked=False):
     """🎲 通常版：優先順位を同じにして runs 回作り、枠の種類ごとの空き枠を数える。"""
     staff_df, errors = validate_staff_inputs(staff_df, target_year, target_month)
     if errors or staff_df.empty:
@@ -3510,14 +3577,14 @@ def probe_shortage_slots(target_year, target_month, staff_df, custom_holidays, m
         try:
             results.append(_generate_shift_core(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df,
                                                 next_month_special_holiday, None, locked_days, annual_balance,
-                                                probe_seed=random.randint(1, 10 ** 9), probe_hint=hint))
+                                                probe_seed=random.randint(1, 10 ** 9), probe_hint=hint, uncount_locked=uncount_locked))
         except Exception:
             pass
     return summarize_probe(results, runs, probe_current_missing(current))
 
 
 def period_probe_shortage_slots(P, staff_df, custom_holidays, multi_slots_dict, fixed_df=None,
-                                next_month_special_holiday=False, locked_days=(), annual_balance=None, runs=PROBE_RUNS, current=None):
+                                next_month_special_holiday=False, locked_days=(), annual_balance=None, runs=PROBE_RUNS, current=None, uncount_locked=False):
     """🎲 期間指定版：優先順位を同じにして runs 回作り、枠の種類ごとの空き枠を数える。"""
     staff_df, errors = period_validate_staff_inputs(staff_df, P)
     if errors or staff_df.empty:
@@ -3531,7 +3598,7 @@ def period_probe_shortage_slots(P, staff_df, custom_holidays, multi_slots_dict, 
         try:
             results.append(_period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_df,
                                                  next_month_special_holiday, None, locked_days, annual_balance,
-                                                 probe_seed=random.randint(1, 10 ** 9), probe_hint=hint))
+                                                 probe_seed=random.randint(1, 10 ** 9), probe_hint=hint, uncount_locked=uncount_locked))
         except Exception:
             pass
     return summarize_probe(results, runs, probe_current_missing(current))
@@ -3648,7 +3715,7 @@ def probe_panel(probe_fn, signature):
             st.markdown(probe_result_html(res, stale=stale), unsafe_allow_html=True)
 
 
-def generate_shift(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None):
+def generate_shift(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None, uncount_locked=False):
     staff_df, errors = validate_staff_inputs(staff_df, target_year, target_month)
     fixed_df, fixed_errors = validate_fixed_inputs(fixed_df, staff_df.get('先生の名前', pd.Series(dtype=str)).tolist(), target_year, target_month, custom_holidays)
     errors += fixed_errors
@@ -3661,11 +3728,12 @@ def generate_shift(target_year, target_month, staff_df, custom_holidays, multi_s
             if not is_holiday_date(dt, target_year, target_month, custom_holidays):
                 errors.append(f'{d}日の日直増員：先にカレンダーでその日を「休日にする」にしてください。')
     if errors: return None, False, errors, None, None
-    result, success, warnings, past, future = _generate_shift_core(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance)
+    result, success, warnings, past, future = _generate_shift_core(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance, uncount_locked=uncount_locked)
     if result is not None:
         warnings += outside_fixed_notes(fixed_df, staff_df['先生の名前'].astype(str).tolist(),
                                         lambda dt: (dt.year, dt.month) == (target_year, target_month), target_year, target_month)
-        warnings += audit_schedule(result, staff_df, target_year, target_month, custom_holidays, multi_slots_dict, past, future, next_month_special_holiday)
+        warnings += audit_schedule(result, staff_df, target_year, target_month, custom_holidays, multi_slots_dict, past, future, next_month_special_holiday,
+                                   uncounted=locked_days if uncount_locked else ())
         success = not any('⚠️不足' in str(v) for s in ALL_SHIFT_TYPES for v in result[s])
     return result, success, list(dict.fromkeys(warnings)), past, future
 
@@ -4430,7 +4498,7 @@ def work_state_restore():
         return
     y, m = int(data["year"]), int(data["month"])
     for key in list(st.session_state.keys()):
-        if key.startswith(("ng_", "hol_", "lock_", "next_month_special_holiday_", "shortage_priority_")):
+        if key.startswith(("ng_", "hol_", "lock_", "uncount_locked_", "next_month_special_holiday_", "shortage_priority_")):
             del st.session_state[key]
     st.session_state["sel_year"] = y
     st.session_state["sel_month"] = m
@@ -4438,6 +4506,7 @@ def work_state_restore():
         st.session_state[f"hol_{y}_{m}_{int(d)}"] = True
     for d in data.get("locked", []):
         st.session_state[f"lock_{y}_{m}_{int(d)}"] = True
+    st.session_state[f"uncount_locked_{y}_{m}"] = bool(data.get("uncount_locked"))
     st.session_state[f"next_month_special_holiday_{y}_{m}"] = bool(data.get("next_special"))
     for name, cv in (data.get("comments") or {}).items():
         if isinstance(cv, (list, tuple)) and cv and str(cv[0]).strip():
@@ -7162,12 +7231,16 @@ def period_add_interval_constraints(
                                     past_worked_dates, future_worked_dates, absolute_req_days, absolute_req_specific)
 
 
-def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None, probe_seed=None, probe_hint=frozenset()):
+def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None, probe_seed=None, probe_hint=frozenset(), uncount_locked=False):
     # probe_seed・probe_hint：🎲 空きやすい枠の種類を調べるときだけ渡す（通常版と同じ）
     target_year, target_month = P.year, P.month
     locked_days = set(locked_days)   # 「別途決定」の日：別の方法で当番を決めるので、ここでは割り当てない（確定当直だけ残す）
     num_days = P.n
     days = range(1, num_days + 1)
+    # 回数に数える日：「別途決定の日の当直は、月の回数に数えない」（uncount_locked）のときは、別途決定の日を除く。
+    # 別途決定の日の確定当直は、前月の当直と同じように勤務間隔にだけ使う（月上限・休日上限・枠ごとの上限・多め希望などには数えない）
+    cdays = [d for d in days if not (uncount_locked and d in locked_days)]
+    cset = set(cdays)
 
     def is_holiday(d):
         return period_is_holiday(P, d, custom_holidays)
@@ -7280,7 +7353,7 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
         return max(multi_slots_dict.get((d, s), 1) - len(outside_fixed.get((d, s), [])), fixed_docs_count)
 
     def total_cap(doc):
-        return max(max_shifts_total[doc], len(absolute_req_days[doc]) + len(absolute_req_specific[doc]))
+        return max(max_shifts_total[doc], sum(1 for d in absolute_req_days[doc] if d in cset) + sum(1 for d, _ in absolute_req_specific[doc] if d in cset))
 
     # ------------------------------------------------------------------
     # 通常計算と不足許容計算で共通の条件。
@@ -7329,7 +7402,7 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
 
             # 枠ごとの上限
             for s_type in ALL_SHIFT_TYPES:
-                active_days = [d for d in days if s_type in daily_active_shifts[d]]
+                active_days = [d for d in cdays if s_type in daily_active_shifts[d]]
                 if not active_days or s_type in soft_caps[doc]:   # 空欄の枠は決まりにせず、目的の減点で「できれば3回まで」にする
                     continue
                 worked = [x[(d, doc, s_type)] for d in active_days]
@@ -7341,21 +7414,21 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
                 cap = group_caps[doc].get(col)
                 if cap is None:
                     continue
-                worked = [x[(d, doc, s)] for d in days for s in daily_active_shifts[d] if s in slots]
+                worked = [x[(d, doc, s)] for d in cdays for s in daily_active_shifts[d] if s in slots]
                 if not worked:
                     continue
-                forced_vars = [x[(d, doc, s)] for d in days for s in daily_active_shifts[d] if s in slots
+                forced_vars = [x[(d, doc, s)] for d in cdays for s in daily_active_shifts[d] if s in slots
                                and ((d, s) in absolute_req_specific[doc] or d in absolute_req_days[doc])]
                 add_type_cap(model, worked, forced_vars, cap, num_days)
 
             # 月間上限
-            all_vars = [x[(d, doc, s)] for d in days for s in daily_active_shifts[d]]
+            all_vars = [x[(d, doc, s)] for d in cdays for s in daily_active_shifts[d]]
             model.Add(sum(all_vars) <= total_cap(doc))
             worked_all[doc] = all_vars
 
             # 休日上限
-            hol_vars = [x[(d, doc, s)] for d in days if is_holiday(d) for s in daily_active_shifts[d]]
-            abs_hol_count = sum(1 for d in absolute_req_days[doc] if is_holiday(d)) + sum(1 for d, _ in absolute_req_specific[doc] if is_holiday(d))
+            hol_vars = [x[(d, doc, s)] for d in cdays if is_holiday(d) for s in daily_active_shifts[d]]
+            abs_hol_count = sum(1 for d in absolute_req_days[doc] if is_holiday(d) and d in cset) + sum(1 for d, _ in absolute_req_specific[doc] if is_holiday(d) and d in cset)
             model.Add(sum(hol_vars) <= max(max_hol_shifts_per_doc[doc], abs_hol_count))
             holiday_worked[doc] = hol_vars
 
@@ -7425,17 +7498,17 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
                 objective_terms.append(shifts[(d, doc, s_name)] * weight)
 
     # グループの設定で△（できれば入れない）の枠は、入れるたびに減点する（人が足りないときだけ入る）
-    objective_terms += group_avoid_terms(doctors, days, daily_active_shifts, shifts, staff_df)
+    objective_terms += group_avoid_terms(doctors, cdays, daily_active_shifts, shifts, staff_df)
     # 枠ごとの上限が空欄の枠は、できれば3回まで（1つの枠に偏らないように）
-    objective_terms += soft_cap_terms(model, doctors, days, daily_active_shifts, shifts, soft_caps)
-    objective_terms += slot_repeat_terms(model, doctors, days, daily_active_shifts, shifts)   # なるべくいろいろな枠に
+    objective_terms += soft_cap_terms(model, doctors, cdays, daily_active_shifts, shifts, soft_caps)
+    objective_terms += slot_repeat_terms(model, doctors, cdays, daily_active_shifts, shifts)   # なるべくいろいろな枠に
     # 回数の勾配：枠に余裕があるとき、グループごとに回数を多め・少なめにする（対象外のグループは入れない）
     objective_terms += group_level_terms(model, doctors, worked_all, staff_df)
     # 多め希望（病棟/外来・宿直/日直・平日/休日）：希望の種類に寄せる（月の回数は増やさない）
-    objective_terms += doc_pref_terms(model, doctors, days, daily_active_shifts, shifts, staff_df, is_holiday, required_count,
+    objective_terms += doc_pref_terms(model, doctors, cdays, daily_active_shifts, shifts, staff_df, is_holiday, required_count,
                                       lambda doc: min_shifts_total[doc], total_cap)
     # 年間の回数（1か月あたり）をそろえる（年間の当直回数を読み込み、反映するにしたときだけ）
-    objective_terms += add_annual_balance_terms(model, doctors, days, daily_active_shifts, is_holiday, required_count,
+    objective_terms += add_annual_balance_terms(model, doctors, cdays, daily_active_shifts, is_holiday, required_count,
                                                 worked_all, holiday_worked, shifts, annual_balance)
     model.Maximize(sum(objective_terms) - max_hol_shifts * 1000)
 
@@ -7505,7 +7578,7 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
         excess_bound = len(r_excess) * len(doctors)
         relax_model.Minimize(missing_score * (excess_bound + 1) + sum(r_excess))
         # 枠ごとの上限が空欄の枠（できれば3回まで）の、4回目以上の分（2段目で減らす）
-        relax_soft_terms = soft_cap_terms(relax_model, doctors, days, daily_active_shifts, r_shifts, soft_caps)
+        relax_soft_terms = soft_cap_terms(relax_model, doctors, cdays, daily_active_shifts, r_shifts, soft_caps)
 
         relax_solver = cp_model.CpSolver()
         relax_solver.parameters.max_time_in_seconds = 15.0
@@ -7673,9 +7746,10 @@ def period_validate_fixed_inputs(df, doctors, P, holidays=None):
     return df, errors
 
 
-def period_audit_schedule(result, staff, P, holidays, multi, past, future, next_month_special_holiday=False):
+def period_audit_schedule(result, staff, P, holidays, multi, past, future, next_month_special_holiday=False, uncounted=()):
     year, month = P.year, P.month
     warnings = []
+    uncounted = set(uncounted)   # 回数に数えない日（別途決定の日の当直を数えないとき）
     for _, row in staff.iterrows():
         name = row['先生の名前']
         worked = []; counts = dict.fromkeys(ALL_SHIFT_TYPES, 0); hol_count = 0
@@ -7686,8 +7760,10 @@ def period_audit_schedule(result, staff, P, holidays, multi, past, future, next_
             for slot in ALL_SHIFT_TYPES:
                 if name not in [n.strip() for n in re.split('[、,]', str(r[slot]))]:
                     continue
-                worked.append((dt, duty_kind(slot))); counts[slot] += 1
-                hol_count += int(r['平日/休日'] == '休日')
+                worked.append((dt, duty_kind(slot)))
+                if P.index(dt) not in uncounted:
+                    counts[slot] += 1
+                    hol_count += int(r['平日/休日'] == '休日')
                 kind = ng.get(P.index(dt), 'OK')
                 night = slot in NIGHT_SHIFTS
                 if kind == '全NG' or (kind == '宿NG' and night) or (kind == '日NG' and not night):
@@ -7714,7 +7790,7 @@ def period_audit_schedule(result, staff, P, holidays, multi, past, future, next_
     return warnings
 
 
-def period_generate_shift(P, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None):
+def period_generate_shift(P, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None, uncount_locked=False):
     staff_df, errors = period_validate_staff_inputs(staff_df, P)
     fixed_df, fixed_errors = period_validate_fixed_inputs(fixed_df, staff_df.get('先生の名前', pd.Series(dtype=str)).tolist(), P, custom_holidays)
     errors += fixed_errors
@@ -7726,12 +7802,13 @@ def period_generate_shift(P, staff_df, custom_holidays, multi_slots_dict, fixed_
             if not period_is_holiday(P, d, custom_holidays):
                 errors.append(f'{P.label(d)}の日直増員：先にカレンダーでその日を「休日にする」にしてください。')
     if errors: return None, False, errors, None, None
-    result, success, warnings, past, future = _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance)
+    result, success, warnings, past, future = _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance, uncount_locked=uncount_locked)
     if result is not None:
         warnings += outside_fixed_notes(fixed_df, staff_df['先生の名前'].astype(str).tolist(),
                                         lambda dt: P.index(dt) is not None, P.year, P.month)
         result_idx = result.assign(_idx=range(1, len(result) + 1))
-        warnings += period_audit_schedule(result_idx, staff_df, P, custom_holidays, multi_slots_dict, past, future, next_month_special_holiday)
+        warnings += period_audit_schedule(result_idx, staff_df, P, custom_holidays, multi_slots_dict, past, future, next_month_special_holiday,
+                                          uncounted=locked_days if uncount_locked else ())
         success = not any('⚠️不足' in str(v) for s in ALL_SHIFT_TYPES for v in result[s])
     return result, success, list(dict.fromkeys(warnings)), past, future
 
@@ -10258,6 +10335,9 @@ with st.container(key="special_holiday_calendar"):
                                    help="年末年始など、別の方法で当番を決める日です。この日は当直案を作らず、先生の専用URLの画面でもNGを入力できなくなります。"):
                         locked_days.append(day)
 
+# 🎍 別途決定の日（年末年始など）の当直を、月の回数に数えるかどうか（別途決定の日があるときだけ出る）
+uncount_locked = locked_uncount_switch(f"uncount_locked_{year}_{month}", [f"{month}/{d}" for d in sorted(locked_days)])
+
 next_month_first = datetime.date(year, month, calendar.monthrange(year, month)[1]) + datetime.timedelta(days=1)
 next_month_first_label = f"{next_month_first.year}/{next_month_first.month}/1（{WEEKDAYS_JA[next_month_first.weekday()]}）"
 month_last = next_month_first - datetime.timedelta(days=1)
@@ -10358,10 +10438,10 @@ with st.container(key="fixed_section"):
 - **1 前月の当直**は、実際に行われた当直です。月初の勤務間隔の確認だけに使い、当直案には入りません。前月の掲示用Excel（手直ししたものでも可）を読み込むと、前月の分が表に入ります。
 - **2 今月の決まっている当直**は、当直案にそのまま入ります。NG日や翌日PM duty（宿直を外す曜日）よりも優先され、回数の上限（月上限・休日上限・各枠の上限など）を超える場合も、そのまま入ります。
 - 担当する先生は、表の先生の欄をクリックすると出る一覧（医師条件の名前）から選びます。未確定の枠は空欄で構いません。
-- 前月だけ勤務した先生など、医師条件にいない先生は、1の表の下の「選びたい先生が、名前の一覧に出てこないとき」で名前を入れると選べます。
+- 前月だけ勤務した先生など、医師条件にいない先生は、1・2の表の下の「✏️ 一覧にいない先生を足す」で名前を入れると選べます。
 - 同じ日・同じ枠を2人以上で担当する場合は、同じ日付の行を足して、もう1人を選びます。ファイルで `佐藤、鈴木` のように「、」で区切って入れた場合は、読み込むと自動で2行に分かれます。
 - 今月の平日に日直を入力する場合は、先に上のカレンダーでその日を「休日にする」にしてください。
-- 「別途決定」にした日（年末年始など）の当番が決まったら、2に入れておくと、当直案と一覧に表示され、前後の勤務間隔の計算にも使われます。
+- 「別途決定」にした日（年末年始など）の当番が決まったら、2に入れておくと、当直案と一覧に表示され、前後の勤務間隔の計算にも使われます。上のカレンダーの下の「🎍 別途決定の日の当直は、月の回数に数えない」をオンにすると、その当直は月上限・休日上限などの回数に数えません（勤務間隔は守ります）。
 - ほかの勤務は、決まっている当直から「宿⇔宿 間隔下限」（日直がからむ組み合わせは「宿⇔日・日⇔日 間隔下限」）以上あけて自動で入れます。
 
 **今月の同じ日・同じ枠を指定した場合、2への入力と「希望優先度100以上」での指定は、どちらも固定され、計算上の扱いは基本的に同じです。両方に入力する必要はありません。**
@@ -11033,6 +11113,7 @@ work_snapshot = {
     "year": year, "month": month,
     "holidays": sorted(int(d) for d in custom_holidays),
     "locked": sorted(int(d) for d in locked_days),
+    "uncount_locked": bool(uncount_locked),   # 別途決定の日の当直を、月の回数に数えない
     "next_special": bool(next_month_special_holiday),
     "multi": [[f"{d}日", s, int(c)] for (d, s), c in multi_slots_dict.items()],
     "fixed_csv": edited_fixed_df.to_csv(index=False),
@@ -11087,12 +11168,12 @@ if fixed_input_errors:
         create_bar_show("<div class='cb-res bad'>⚠ 確定当直の入力に誤りがあります。赤い表示を確認してください。</div>")
     st.stop()
 current_signature = (input_signature(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority), tuple(sorted(locked_days)),
-                     json.dumps(annual_balance, ensure_ascii=False, sort_keys=True))
+                     json.dumps(annual_balance, ensure_ascii=False, sort_keys=True), bool(uncount_locked))
 # 🎲 実際に作って確かめる（「④ 当直の枠は足りそう？」の見通しのすぐ下）：医師条件の表を直しながら押せる。
 # 今の条件で作った当直案があれば、そこから計算を始める（条件を変えたあとなら、使わない）
 with probe_slot:
     probe_panel(lambda runs: probe_shortage_slots(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df,
-                                                  next_month_special_holiday, locked_days, annual_balance, runs=runs,
+                                                  next_month_special_holiday, locked_days, annual_balance, runs=runs, uncount_locked=uncount_locked,
                                                   current=st.session_state.get('generated_df') if st.session_state.get('generated_signature') == current_signature else None),
                 current_signature)
 if 'generated_df' in st.session_state and st.session_state.get('generated_signature') != current_signature:
@@ -11115,7 +11196,7 @@ if len(staff_df) > 0:
     if create_clicked:
         with st.spinner("当直案を計算中…（通常は最大60秒、不足枠の確認を含む場合は計算時間が最大75秒です）"):
             try:
-                df_result, success, error_reasons, past_worked_dates, future_worked_dates = generate_shift(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance=annual_balance)
+                df_result, success, error_reasons, past_worked_dates, future_worked_dates = generate_shift(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance=annual_balance, uncount_locked=uncount_locked)
 
                 if df_result is not None:
                     st.session_state['generated_signature'] = current_signature
@@ -11164,6 +11245,8 @@ if len(staff_df) > 0:
                                            lambda d: datetime.date(year, month, d))
         matrix_days, matrix_rows = build_duty_matrix(df_result, staff_df, year, month, custom_holidays, next_month_special_holiday,
                                                      comments=imported_comments(year, month), gap_blocked=gap_blocked)
+        if uncount_locked:   # 別途決定の日の当直は回数に数えない：回数の欄から引いて、合計に（＋n）と出す
+            matrix_uncount_locked(matrix_days, matrix_rows, locked_days)
         missing_total = shortage_total(matrix_days)
         # 下の帯の「当直案を作成」ボタンの横に、結果のまとめを出す
         _t = remote_now()[-8:-3]
