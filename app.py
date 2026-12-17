@@ -5846,6 +5846,10 @@ WORK_SAVE_FLOAT_CSS = """
 .st-key-work_save_float > div { width: auto !important; flex: 0 0 auto !important; }
 .st-key-work_save_float button { min-height: 2.2rem; padding: 0.2rem 0.9rem; font-weight: 700; white-space: nowrap; }
 .st-key-work_save_float p { margin: 0; white-space: nowrap; }
+/* 💾 作業を途中保存する（押すとメモの枠が開く）：いちばん左のボタンは、これまでどおり赤い目立つボタンにする */
+.st-key-work_save_float > div:nth-child(1) button { background: #c53948; border-color: #c53948; color: #fff; }
+.st-key-work_save_float > div:nth-child(1) button:hover { background: #a82d3b; border-color: #a82d3b; color: #fff; }
+.st-key-work_save_float > div:nth-child(1) button p, .st-key-work_save_float > div:nth-child(1) button svg { color: #fff; fill: #fff; }
 .work-save-note { font-size: 0.85rem; color: #8ff0b6; font-weight: 700; }
 /* 保存済みの表示はボタンの左に置く（右側には、Streamlit の「実行中」の表示が出るため） */
 .st-key-work_save_float > div:has(.work-save-note) { order: 3; }
@@ -5894,8 +5898,17 @@ def work_save_floating():
         # --- 作業を途中保存する ---
         logged_in = bool(st.session_state.get("remote_admin_ok"))
         if logged_in:
-            if st.button("💾 作業を途中保存する", key="work_save_button", type="primary"):
-                work_save_request = True
+            # 押すと小さな枠が開く：メモ（なくてもよい）を入れて保存する。保存のあとは枠を閉じて、メモの欄を空にする
+            if st.session_state.pop("work_save_memo_clear", False):
+                st.session_state["work_save_memo"] = ""
+            _save_label = "💾 作業を途中保存する" + "\u200b" * st.session_state.get("work_save_gen", 0)
+            box = st.popover(_save_label) if has_popover else st.expander(_save_label, expanded=False)
+            with box:
+                st.text_input("📝 メモ（なくてもかまいません）", key="work_save_memo", max_chars=60,
+                              placeholder="例：伊藤先生の月上限を5にした版")
+                if st.button("💾 この内容で途中保存する", key="work_save_button", type="primary", use_container_width=True):
+                    work_save_request = True
+                st.caption("メモは「📂 前回の作業の続きから始める」の一覧に出ます。")
         else:
             # パスワード未入力のときは、押すと入力欄が開くボタンにする
             box = st.popover("💾 作業を途中保存する") if has_popover \
@@ -5912,13 +5925,19 @@ def work_save_floating():
             if admin_logged_in("work_restore_pw"):
                 _entries = work_state_entries()
                 if _entries:
-                    _labels = {sid: f"{str(at)[:16]}　{work_state_title(d)}の作業" for sid, at, d in _entries}
+                    _labels = {sid: f"{str(at)[:16]}　{work_state_title(d)}の作業" + (f"　📝 {d.get('memo')}" if d.get("memo") else "")
+                               for sid, at, d in _entries}
+                    _memos = {sid: str(d.get("memo") or "") for sid, at, d in _entries}
                     # 途中保存した直後は、いちばん新しい保存（今保存したもの）を選んだ状態にする
                     # （前に選んでいた古い保存が選ばれたままだと、「この作業を読み込む」で古い内容が戻ってしまう）
                     if st.session_state.pop("work_restore_pick_newest", False) or st.session_state.get("work_restore_pick") not in _labels:
                         st.session_state["work_restore_pick"] = _entries[0][0]
                     st.selectbox(f"読み込む途中保存（新しい順・各月{WORK_HISTORY_KEEP}回分まで）", list(_labels),
                                  format_func=lambda sid: _labels[sid], key="work_restore_pick")
+                    _m = _memos.get(st.session_state.get("work_restore_pick"), "")
+                    if _m:
+                        st.markdown("<div style='background:#fff9db;border:1px solid #f2d36b;border-radius:8px;padding:5px 10px;font-size:.88rem;"
+                                    f"color:#5c4a00;margin:-4px 0 6px'>📝 {html_escape(_m)}</div>", unsafe_allow_html=True)
                     st.button("この作業を読み込む", key="work_restore", type="primary", on_click=work_state_restore)
                     st.caption("年月・休日と別途決定の日・増員設定・確定当直・医師条件（NG日を含む）・先生からのコメント（取り込んだもの・書き写したもの）・不足時の優先順位・アラートの基準が、"
                                "途中保存したときの状態に戻ります。今の画面の入力内容は置き換わります。")
@@ -11091,6 +11110,7 @@ st.caption("現在の優先順位：" + " ＞ ".join("・".join(g) for g in prio
 
 # --- 作業の途中保存 ---
 work_snapshot = {
+    "memo": str(st.session_state.get("work_save_memo", "") or "").strip()[:60],   # 途中保存のメモ（一覧に出す）
     "year": year, "month": month,
     "holidays": sorted(int(d) for d in custom_holidays),
     "locked": sorted(int(d) for d in locked_days),
@@ -11119,6 +11139,8 @@ if work_save_request:
         st.session_state["work_restore_pick_newest"] = True   # 「前回の作業の続きから始める」で、今保存したものを選んだ状態にする
         st.session_state.pop("work_restore_note", None)
         st.session_state["work_note_fresh"] = True   # スマートフォンでは、保存の直後に画面上部へ数秒だけ表示する
+        st.session_state["work_save_memo_clear"] = True   # 次に開いたとき、メモの欄は空にする
+        st.session_state["work_save_gen"] = st.session_state.get("work_save_gen", 0) + 1   # 保存の枠を閉じる
         # カレンダーで押したまま反映していない変更は、途中保存に入らないので知らせる
         st.session_state["work_save_dirty"] = sorted({
             k.split("::", 1)[1] for k in list(st.session_state.keys())
