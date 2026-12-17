@@ -1510,7 +1510,7 @@ def build_duty_matrix(df_result, staff_df, year, month, custom_holidays, next_mo
 def matrix_uncount_locked(days, rows, uncounted):
     """
     「別途決定の日の当直は、月の回数に数えない」のとき：医師別の表の回数の欄から、別途決定の日の分を引く。
-    引いた数は row['unc_total'] に入れて、合計の欄に「（＋n）」と出す。
+    引いた数は row['unc_total'] に入れて、合計の右の「別途決定分」の列に「＋n」と出す。
     """
     uncounted = set(uncounted)
     for i, info in enumerate(days):
@@ -2010,7 +2010,8 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
 .dm td.extsum{font-size:11px;color:#6a7686;font-weight:700}
 .dmfit .dm .extag{margin-left:2px;padding:0 3px;font-size:8.5px;line-height:12px}.dmfit .dm td.extnm{text-overflow:clip}
 .dm-extnote{font-size:12px;color:#5b6472;margin:-4px 0 8px}
-.dm td.sum small.unc{font-size:10px;color:#a05a00;font-weight:800;margin-left:1px;white-space:nowrap}
+.dm th.unch{background:#fff1dc;color:#8a4b08;font-size:10.5px;line-height:1.15;min-width:40px}
+.dm td.uncc{background:#fff8ee;color:#a05a00;font-weight:800;font-size:12px}
 /* 未提出の先生の行（先生用のURLの画面のNG日だけの表） */
 .dm tr.nosub td{background-color:#eef0f3 !important}.dm tr.nosub td.nm{color:#8a94a6}
 .dm .nstag{display:inline-block;margin-left:4px;padding:0 5px;border-radius:999px;background:#fff;border:1px solid #c5ccd6;color:#6a7686;font-size:10px;font-weight:700;vertical-align:middle}
@@ -2028,9 +2029,11 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
     show_gd = has_group and bool((MATRIX_COUNT_ALERTS if alerts is None else alerts).get('group_diff'))   # 右端に「中央値との差」の列を出す
     show_gap = any(row.get('gap_done') for row in rows)   # 右端に「最小間隔」の列を出す（間隔を計算した一覧だけ）
     gap_limit = (MATRIX_COUNT_ALERTS if alerts is None else alerts).get('min_gap') or 0
-    n_sum = len(MATRIX_COUNT_COLUMNS) + (1 if show_gd else 0) + (1 if show_gap else 0)
+    # 合計の右に「別途決定分」の列（別途決定の日の当直を回数に数えないとき、その分がある先生がいる月だけ）
+    show_unc = any(row.get('unc_total') for row in rows)
+    n_sum = len(MATRIX_COUNT_COLUMNS) + (1 if show_unc else 0) + (1 if show_gd else 0) + (1 if show_gap else 0)
     if ng_only:
-        show_gd = show_gap = False
+        show_gd = show_gap = show_unc = False
         n_sum = 0
     pv_n = sum(1 for info in days if info.get('prev_missing'))   # 前月の当直がないまま作った：月の初めの日数
     pv_word = "前月" if st.session_state.get("fixed_prev_word", "前月") == "前月" else "期間前"   # 帯・見出しに入る短い言い方
@@ -2045,6 +2048,7 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
         miss_class = f' class="c{info["day"]}{" miss" if info["shortage"] else ""}{" pvd" if info.get("prev_missing") else ""}"'
         head.append(f'<th{miss_class} style="color:{head_color(info)}">{info.get("label", info["day"])}<br>{info["weekday"]}</th>')
     head.append(''.join(f'<th class="sum" style="{count_cell_css(key, True)}">{label}</th>' for key, label in ([] if ng_only else MATRIX_COUNT_COLUMNS))
+                + ('<th class="sum unch" title="別途決定の日（年末年始など）の当直。月の回数（合計）には数えていません">別途<br>決定分</th>' if show_unc else '')
                 + (f'<th class="sum gph" title="当直と当直のあいだに空いた日数のいちばん短いもの（医師条件の間隔下限と同じ数え方。前月末の当直からも数える）">最小<br>間隔'
                    f'{f"<small class=pvs>{pv_word}分なし</small>" if pv_n else ""}</th>' if show_gap else '')
                 + ('<th class="sum gdh" title="同じグループ（3人以上）の合計の回数の中央値との差">👥グループ<br>内の差</th>' if show_gd else '') + '</tr>')
@@ -2114,10 +2118,11 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
             (f'<td class="sum" style="{count_cell_css(key, False)}background:#ffd8d8;color:#c0392b;font-weight:800;box-shadow:inset 0 0 0 2px #e03131" '
              f'title="{MATRIX_ALERT_LABELS[key]}が{(alerts or MATRIX_COUNT_ALERTS).get(key)}回以上です">⚠{row[key]}</td>')
             if count_is_alert(key, row[key], alerts) else
-            f'<td class="sum" style="{count_cell_css(key, False)}">{row[key]}'
-            + (f'<small class="unc" title="別途決定の日の当直（月の回数には数えない）">（＋{row["unc_total"]}）</small>'
-               if key == 'total' and row.get('unc_total') else '') + '</td>'
-            for key, _ in ([] if ng_only else MATRIX_COUNT_COLUMNS)) + (min_gap_cell(row, gap_limit, year, month) if show_gap else '')
+            f'<td class="sum" style="{count_cell_css(key, False)}">{row[key]}</td>'
+            for key, _ in ([] if ng_only else MATRIX_COUNT_COLUMNS))
+            + ((f'<td class="sum uncc" title="別途決定の日の当直（月の回数には数えない）">＋{row["unc_total"]}</td>' if row.get('unc_total')
+                else '<td class="sum uncc"></td>') if show_unc else '')
+            + (min_gap_cell(row, gap_limit, year, month) if show_gap else '')
             + (group_diff_cell(row) if show_gd else '') + '</tr>')
         body.append(''.join(tr))
     # 医師条件にいない先生（応援の先生など）：入った枠だけを見せる行（回数・NG人数・アラートには入れない）
@@ -11221,7 +11226,7 @@ if len(staff_df) > 0:
                                            lambda d: datetime.date(year, month, d))
         matrix_days, matrix_rows = build_duty_matrix(df_result, staff_df, year, month, custom_holidays, next_month_special_holiday,
                                                      comments=imported_comments(year, month), gap_blocked=gap_blocked)
-        if uncount_locked:   # 別途決定の日の当直は回数に数えない：回数の欄から引いて、合計に（＋n）と出す
+        if uncount_locked:   # 別途決定の日の当直は回数に数えない：回数の欄から引いて、合計の右の「別途決定分」の列に出す
             matrix_uncount_locked(matrix_days, matrix_rows, locked_days)
         missing_total = shortage_total(matrix_days)
         # 下の帯の「当直案を作成」ボタンの横に、結果のまとめを出す

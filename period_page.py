@@ -1794,7 +1794,7 @@ if len(staff_df) > 0:
         gap_blocked = external_gap_blocked(staff_df, past_worked_dates, future_worked_dates, num_days, P.date)
         matrix_days, matrix_rows = build_duty_matrix(df_result, staff_df, year, month, custom_holidays, next_month_special_holiday,
                                                      comments=imported_comments(year, month), gap_blocked=gap_blocked)
-        if uncount_locked:   # 別途決定の日の当直は回数に数えない：回数の欄から引いて、合計に（＋n）と出す
+        if uncount_locked:   # 別途決定の日の当直は回数に数えない：回数の欄から引いて、合計の右の「別途決定分」の列に出す
             matrix_uncount_locked(matrix_days, matrix_rows, locked_days)
         missing_total = shortage_total(matrix_days)
         # 下の帯の「当直案を作成」ボタンの横に、結果のまとめを出す
