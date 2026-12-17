@@ -1206,7 +1206,6 @@ with staff_box_cond:
             base_df[c] = base_df[c].apply(lambda x: "" if pd.isna(x) or str(x).lower() in ["nan", "none", "<na>"] else str(x))
 
     group_rules = group_rules_ui(restored_state, year, month, staff_is_template)   # 👥 グループの設定（任意）
-    st.caption("先生の名前は、ほかの先生と重ならない表記にしてください。")
 
     locked_uncount_switch(uncount_key, uncount_labels)   # 🎍 別途決定の日の当直を、期間の回数に数えない（別途決定の日があるときだけ）
     staff_box_copy = st.container()   # 📋 条件をほかの先生に写す（表のすぐ上。中身は表を読んだあとで入れる）

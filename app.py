@@ -5070,15 +5070,6 @@ def staff_legend_text():
             "病棟/外来 多め・宿直/日直 多め・平日/休日 多め＝その種類の当直を、できれば多めに入れる（月の回数は増えない）")
 
 
-# 表のすぐ上に出す、青い案内の帯（列名にカーソルを合わせると説明が出ることを知らせる）
-STAFF_COLUMN_HINT_HTML = (
-    "<style>.col-hint{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;background:#eaf3ff;border:1.5px solid #6ea2e6;"
-    "border-radius:10px;padding:9px 14px;margin:2px 0 8px;font-size:1rem;color:#1d4e89;font-weight:700;line-height:1.5}"
-    ".col-hint .ic{font-size:1.25rem}.col-hint small{font-weight:500;color:#41618a;font-size:.85rem}</style>"
-    "<div class='col-hint'><span class='ic'>💡</span>列名にカーソルを合わせると、その列の説明が出ます"
-    "<small>（例：「宿⇔日・日⇔日」に合わせると、どの組み合わせに使うかが出ます）</small></div>")
-
-
 # 医師条件の表（①・③）に、見るだけで出す「先生からのコメント」の列（専用URLから取り込んだもの。医師条件のデータには入れない）
 STAFF_COMMENT_COLUMN = "💬 先生からのコメント"
 STAFF_NAME_ECHO_COLUMN = "👤 名前（右端・見るだけ）"   # ③の入力用の表の右端にも名前を出す（右のほうの列を直すとき、どの先生の行か分かるように）
@@ -5113,21 +5104,6 @@ def with_comment_column(df, comments, as_index):
     return df
 
 
-# 表の上に出す「この表の列」の地図：列の仲間（名前, 札の背景色, 文字色）
-STAFF_MAP_GROUPS = [("基本", "#e9eef6", "#425268"), ("希望", "#fff1dc", "#8a4b08"), ("間隔・回数", "#e6f4ea", "#2e6b3f"), ("枠ごとの上限", "#efe8fb", "#4f3a8c")]
-
-
-def staff_column_group(column):
-    """医師条件の列が、地図のどの仲間か（STAFF_MAP_GROUPS の番号）。"""
-    if column in DOC_PREF_COLUMNS or column in (REQUEST_COLUMN, "希望優先度(数字が大きいほど優先)"):
-        return 1
-    if column in ("宿⇔宿 間隔下限", DAY_GAP_COLUMN, "月下限", "月上限", "休日上限", *GROUP_CAP_COLUMNS):
-        return 2
-    if column in [s + "上限" for s in STAFF_SLOT_SHORT]:
-        return 3
-    return 0
-
-
 SLOT_CAP_LABEL = "枠ごとの上限（A宿・B宿・外宿・A日・B日・外日）"
 SLOT_CAP_SHOW_KEY = "show_slot_caps"   # 「枠ごとの上限の列も出す」のスイッチ
 
@@ -5153,30 +5129,6 @@ def slot_cap_values(df):
                     pass
                 found.append((clean_text(n), specs.get(c, (c,))[0], t))
     return found
-
-
-def staff_column_map_html(columns, hidden_slot_caps=False):
-    """表のすぐ上に出す「この表の列」の地図。全部の列名を、仲間ごとに色分けした札で、表と同じ順（左から右）に並べる。"""
-    specs = staff_column_specs()
-    parts, last = [], None
-    for c in columns:
-        g = staff_column_group(c)
-        name, bg, fg = STAFF_MAP_GROUPS[g]
-        if g != last:
-            if last is not None:
-                parts.append("<span class='cm-ar'>→</span>")
-            parts.append(f"<span class='cm-gl' style='color:{fg}'>{name}</span>")
-            last = g
-        parts.append(f"<span class='cm-c' style='background:{bg};color:{fg}'>{html_escape(specs.get(c, (str(c),))[0])}</span>")
-    return ("<style>.cm-map{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:0 0 8px;font-size:.8rem;line-height:1.5}"
-            ".cm-map .cm-t{font-weight:800;color:#24405f;margin-right:4px}.cm-map .cm-gl{font-weight:800;font-size:.75rem;margin:0 1px 0 6px}"
-            ".cm-map .cm-c{border-radius:999px;padding:0 8px;border:1px solid rgba(0,0,0,.08);white-space:nowrap}"
-            ".cm-map .cm-ar,.cm-map .cm-n{color:#8a94a3}</style>"
-            f"<div class='cm-map'><span class='cm-t'>🗺 この表の列</span>{''.join(parts)}"
-            + ("<span class='cm-ar'>→</span><span style='border:1.5px dashed #7a5cc4;color:#4f3a8c;background:#f6f2fd;border-radius:999px;"
-               f"padding:0 9px;font-weight:800;white-space:nowrap'>＋ {SLOT_CAP_LABEL}：通常は不要。各枠の上限を個別に決めたいときに表示</span>"
-               if hidden_slot_caps else "")
-            + "<span class='cm-n'>（左から右の順。右へスクロールすると続きが見えます）</span></div>")
 
 
 def _slot_cap_switch_changed(base):
@@ -5248,7 +5200,6 @@ def staff_table(df, editable, show_ng=False, max_height=300, ng_width=None, comm
     show_ng=True なら、見るだけの表にNG日の列も出す（閲覧用の画面）。max_height は見るだけの表の高さの上限。
     ng_width を渡すと、NG日の列をその幅にし、ほかの列は列名が見える最小限の幅にする（閲覧用の画面）。
     comments（{名前: (コメント, 保存日時)}）を渡すと、備考の右に「先生からのコメント」の列を見るだけで出す（返す表には入れない）。"""
-    st.markdown(STAFF_COLUMN_HINT_HTML, unsafe_allow_html=True)
     # 枠ごとの上限（A宿〜外日）の列：ふだんは出さない（入れる枠はグループで決める）。スイッチを入れたときと、値が入っているときだけ出す
     cap_values = slot_cap_values(df)
     show_caps = bool(st.session_state.get(SLOT_CAP_SHOW_KEY)) or bool(cap_values)
@@ -5268,9 +5219,8 @@ def staff_table(df, editable, show_ng=False, max_height=300, ng_width=None, comm
     if editable:
         cols = [c for c in df.columns if str(c).startswith("備考")] + [c for c in df.columns if not str(c).startswith("備考")]
         cols = [c for c in cols if c not in hidden_caps]   # 隠した列も、返す表にはそのまま残る
-        # 下の帯の「医師条件」で、③の表そのものに飛べるよう、表のすぐ上（列の並びの案内）に目印を置く
-        st.markdown("<div id='sec-cond-table'></div>" + staff_column_map_html(["先生の名前"] + [c for c in cols if c != NG_COLUMN and not str(c).startswith("_")], bool(hidden_caps)),
-                    unsafe_allow_html=True)
+        # 下の帯の「医師条件」で、③の表そのものに飛べるよう、表のすぐ上に目印を置く
+        st.markdown("<div id='sec-cond-table'></div>", unsafe_allow_html=True)
         # 右端にも名前（見るだけ）
         df = df.copy()
         df[STAFF_NAME_ECHO_COLUMN] = [clean_text(n) for n in df.index]
@@ -5299,7 +5249,6 @@ def staff_table(df, editable, show_ng=False, max_height=300, ng_width=None, comm
         cols = ["先生の名前"] + [c for c in df.columns if str(c).startswith("備考")] \
             + [c for c in df.columns if c != "先生の名前" and not str(c).startswith("備考") and (show_ng or c != NG_COLUMN)]
         view = df[[c for c in cols if c in df.columns and c not in hidden_caps]].copy()
-        st.markdown(staff_column_map_html([c for c in view.columns if not str(c).startswith("_")], bool(hidden_caps)), unsafe_allow_html=True)
         # 「5.0」ではなく「5」と見せる（整数だけの列は整数にする。空欄は空欄のまま）
         for c in view.columns:
             num = pd.to_numeric(view[c], errors="coerce")
@@ -9897,7 +9846,7 @@ def manual_page():
                         "専用URLで集める場合は、ここで受付・取り込みを行います（左の目次の「NG日の集め方」）。"])
             + _ug_step(3, "医師条件を調整する", "",
                        ["当直案の枠ができるだけ埋まるように、この表で回数・上限・勤務間隔・希望日などを直します（①の表は見るだけ。直すのは③の表）。",
-                        "表は横にスクロールできます。表の上の<b>「🗺 この表の列」</b>で、右にどの列があるかを確認できます。列名にカーソルを合わせると、その列の説明が出ます。",
+                        "表は横にスクロールできます。列名にカーソルを合わせると、その列の説明が出ます。",
                         "<b>グループ</b>：表の上の「👥 グループの設定」で、グループごとに担当する枠（◯担当する・△できるだけ担当しない・×担当しない）を決め、表の「グループ」の列で先生のグループを選びます。"
                         "「回数（余裕があるとき）」で、枠に余裕がある月に、グループごとに回数を多め・少なめにできます（対象外のグループは差をつけません）。",
                         "<b>多め希望</b>：「病棟/外来 多め」「宿直/日直 多め」「平日/休日 多め」で、多めに入れたい種類を選べます（月の回数は増えず、種類の割合を寄せるだけ）。希望日（優先度1）や「休日を一部の先生に偏らせない」より先に効きます。休日上限・NG日などの決まりは守ります。",
@@ -10020,7 +9969,7 @@ def manual_page():
             "<dt>先生のNG日が当直案に入っていない</dt><dd>カレンダーで入れた場合は「NG日・コメントを反映する」、専用URLの場合は「⬇️ 選んだ先生のNG日を取り込む」を押したか確認してください。</dd>"
             "<dt>先生側の休日・別途決定の表示が違う</dt><dd>管理用パスワードを入れて、「締め切り日・休日設定を更新」を押してください。</dd>"
             "<dt>先生から「URLが無効」と言われた</dt><dd>URLを作り直していないか確認してください。案内書類をなくした場合は「URLを作り直す」で新しい案内書類を印刷します。</dd>"
-            "<dt>医師条件の表の右の方の列が見えない</dt><dd>表は横にスクロールできます。表の上の「🗺 この表の列」で、右にどの列があるかを確認できます。</dd>"
+            "<dt>医師条件の表の右の方の列が見えない</dt><dd>表は横にスクロールできます（表の下のスクロールバーを動かします）。</dd>"
             "<dt>年間の当直回数の在籍月数が、思ったより少ない</dt><dd>在籍月数は、その先生の名前が当直表にある月だけを数えます。休みなどで当直が0回だった月は入らないので、その先生の「1か月あたり」は少し高めに出ます。</dd>"
             "<dt>アプリで作っていない過去の月も、年間の当直回数に入れたい</dt><dd>アプリでその月の当直案を作り、掲示用Excelをダウンロードします。"
             "「掲示用」シートの名前を全部消してから実際の名前を書き、「📊 年間の当直回数」の掲示用Excelの欄に読み込みます。"
@@ -10681,7 +10630,6 @@ with staff_box_cond:
             base_df[c] = base_df[c].apply(lambda x: "" if pd.isna(x) or str(x).lower() in ["nan", "none", "<na>"] else str(x))
 
     group_rules = group_rules_ui(restored_state, year, month, staff_is_template)   # 👥 グループの設定（任意）
-    st.caption("先生の名前は、ほかの先生と重ならない表記にしてください。")
 
     locked_uncount_switch(uncount_key, uncount_labels)   # 🎍 別途決定の日の当直を、月の回数に数えない（別途決定の日があるときだけ）
     staff_box_copy = st.container()   # 📋 条件をほかの先生に写す（表のすぐ上。中身は表を読んだあとで入れる）
