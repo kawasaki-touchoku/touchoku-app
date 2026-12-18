@@ -4540,7 +4540,7 @@ def work_state_restore():
     if "uncount_locked" in data and data.get("locked"):   # 古い途中保存（スイッチがなかったころ）・別途決定のない保存は入れない＝最初からオン
         st.session_state[f"uncount_locked_{y}_{m}"] = bool(data.get("uncount_locked"))
     if isinstance(data.get("avoid_pairs"), list):   # 🚫 同じ日に入れたくない先生の組み合わせ（古い保存にはないので、そのときは今のまま）
-        st.session_state[AVOID_PAIRS_KEY] = [list(x) for x in data["avoid_pairs"] if isinstance(x, (list, tuple)) and len(x) == 2]
+        st.session_state[AVOID_PAIRS_KEY] = [list(x) for x in data["avoid_pairs"] if isinstance(x, (list, tuple)) and len(x) >= 2]
     st.session_state[f"next_month_special_holiday_{y}_{m}"] = bool(data.get("next_special"))
     for name, cv in (data.get("comments") or {}).items():
         if isinstance(cv, (list, tuple)) and cv and str(cv[0]).strip():
@@ -4768,7 +4768,7 @@ def carry_over_from(year, month, source, prev_at, prev_data):
     if data.get("group_rules"):
         state["group_rules"] = data["group_rules"]   # グループの設定も引き継ぐ
     if isinstance(data.get("avoid_pairs"), list):   # 同じ日に入れたくない先生の組み合わせも引き継ぐ
-        st.session_state[AVOID_PAIRS_KEY] = [list(x) for x in data["avoid_pairs"] if isinstance(x, (list, tuple)) and len(x) == 2]
+        st.session_state[AVOID_PAIRS_KEY] = [list(x) for x in data["avoid_pairs"] if isinstance(x, (list, tuple)) and len(x) >= 2]
     if data.get("paper_notes") is not None:   # 紙で配る用紙の注意書きも引き継ぐ
         st.session_state[PAPER_NOTES_KEY] = paper_notes_upgrade(str(data["paper_notes"]))
         st.session_state.pop("paper_form_notes_edit", None)
@@ -8221,47 +8221,55 @@ SLOT_REPEAT_PENALTY = 1000   # 同じ枠の2回目以上1回ごとの減点（�
 
 
 def avoid_pair_terms(model, doctors, days, daily_active_shifts, shifts, avoid_pairs):
-    """同じ日に入れたくない先生の組み合わせ：2人とも同じ日に当直（日直・宿直を問わず）に入った日ごとに AVOID_PAIR_PENALTY を減点する。"""
+    """
+    同じ日に入れたくない先生の組（2人以上）：組の中で同じ日に当直（日直・宿直を問わず）に入った人数が2人以上の日は、
+    （人数－1）×AVOID_PAIR_PENALTY を減点する（2人の組なら、同じ日になった日ごとに1回分）。
+    """
     terms = []
     docs = set(doctors)
-    for pair in (avoid_pairs or ()):
-        if len(pair) != 2:
-            continue
-        a, b = pair
-        if a not in docs or b not in docs or a == b:
+    for grp in (avoid_pairs or ()):
+        members = [n for n in dict.fromkeys(grp) if n in docs]
+        if len(members) < 2:
             continue
         for d in days:
-            va = [shifts[(d, a, s)] for s in daily_active_shifts[d] if (d, a, s) in shifts]
-            vb = [shifts[(d, b, s)] for s in daily_active_shifts[d] if (d, b, s) in shifts]
-            if not va or not vb:
+            anys = []
+            for doc in members:
+                v = [shifts[(d, doc, s)] for s in daily_active_shifts[d] if (d, doc, s) in shifts]
+                if v:
+                    a = model.NewBoolVar("")
+                    model.AddMaxEquality(a, v)
+                    anys.append(a)
+            if len(anys) < 2:
                 continue
-            any_a, any_b, both = model.NewBoolVar(""), model.NewBoolVar(""), model.NewBoolVar("")
-            model.AddMaxEquality(any_a, va)
-            model.AddMaxEquality(any_b, vb)
-            model.Add(both >= any_a + any_b - 1)
-            terms.append(-AVOID_PAIR_PENALTY * both)
+            extra = model.NewIntVar(0, len(anys) - 1, "")
+            model.Add(extra >= sum(anys) - 1)
+            terms.append(-AVOID_PAIR_PENALTY * extra)
     return terms
 
 
 def avoid_pair_warnings(result, avoid_pairs, label_of=None):
-    """当直案の中で、同じ日に入れたくない2人が同じ日に入った日を知らせる文。"""
+    """当直案の中で、同じ日に入れたくない組の2人以上が同じ日に入った日を知らせる文。"""
     out = []
     if result is None or not avoid_pairs:
         return out
-    for pair in avoid_pairs:
-        if len(pair) != 2:
+    for grp in avoid_pairs:
+        members = list(dict.fromkeys(grp))
+        if len(members) < 2:
             continue
-        a, b = pair
         hit = []
         for i, (_, r) in enumerate(result.iterrows()):
             names = set()
             for s_ in ALL_SHIFT_TYPES:
                 if s_ in r:
                     names |= {x.strip() for x in re.split(r'[、,]', str(r[s_])) if x.strip()}
-            if a in names and b in names:
-                hit.append(label_of(i + 1) if label_of else str(r.get('日付', i + 1)))
+            same = [n for n in members if n in names]
+            if len(same) >= 2:
+                day = label_of(i + 1) if label_of else str(r.get('日付', i + 1))
+                hit.append(day if len(members) == 2 else f"{day}（{'・'.join(same)}）")
         if hit:
-            out.append(f"🚫 {a}先生と{b}先生が同じ日に入っています：{'・'.join(hit)}（ほかの先生で埋まらなかったため）")
+            out.append(f"🚫 {'・'.join(members)}先生が同じ日に入っています：{'・'.join(hit)}（ほかの先生で埋まらなかったため）"
+                       if len(members) == 2 else
+                       f"🚫 {'・'.join(members)}先生の組で、同じ日に2人以上入っています：{'・'.join(hit)}（ほかの先生で埋まらなかったため）")
     return out
 
 
@@ -8515,22 +8523,22 @@ def set_group_rules_base(rules, ids=None):
     st.session_state["group_rules_gen"] = st.session_state.get("group_rules_gen", 0) + 1
 
 
-AVOID_PAIRS_KEY = "avoid_pairs"   # 同じ日に入れたくない先生の組み合わせ（[[先生A, 先生B], ...]）。途中保存に入る
-AVOID_PAIR_PENALTY = 3500   # 同じ日に2人とも当直に入ったとき1日ごとの減点（グループの△〈3000〉・多め希望より強く、枠の月3回まで〈4000〉より弱い）
+AVOID_PAIRS_KEY = "avoid_pairs"   # 同じ日に入れたくない先生の組（[[先生A, 先生B, ...], ...]。2人以上）。途中保存に入る
+AVOID_PAIR_PENALTY = 3500   # 組の中で同じ日に2人以上が当直に入ったとき、1日ごとに（人数－1）回分の減点（グループの△〈3000〉・多め希望より強く、枠の月3回まで〈4000〉より弱い）
 
 
 def _avoid_pair_add():
-    a, b = st.session_state.get("avoid_pick_a"), st.session_state.get("avoid_pick_b")
+    picked = [n for n in (st.session_state.get("avoid_pick_set") or []) if n]
     pairs = [list(p) for p in st.session_state.get(AVOID_PAIRS_KEY, [])]
-    if not a or not b or a == b:
-        st.session_state["avoid_pair_msg"] = "ちがう先生を2人選んでください。"
+    if len(set(picked)) < 2:
+        st.session_state["avoid_pair_msg"] = "先生を2人以上選んでください。"
         return
-    if any(set(p) == {a, b} for p in pairs):
-        st.session_state["avoid_pair_msg"] = f"{a}先生と{b}先生の組み合わせは、もう入っています。"
+    if any(set(p) == set(picked) for p in pairs):
+        st.session_state["avoid_pair_msg"] = f"{'・'.join(picked)}先生の組は、もう入っています。"
         return
-    pairs.append([a, b])
+    pairs.append(list(dict.fromkeys(picked)))
     st.session_state[AVOID_PAIRS_KEY] = pairs
-    st.session_state["avoid_pick_b"] = None
+    st.session_state["avoid_pick_set"] = []
 
 
 def _avoid_pair_remove(i):
@@ -8542,37 +8550,39 @@ def _avoid_pair_remove(i):
 
 def avoid_pairs_ui(names):
     """
-    「🚫 同じ日に入れたくない先生の組み合わせ（任意）」：2人を選んで足すと、その2人が同じ日に当直（日直・宿直を問わず）に
-    入らないように、なるべく避ける（ほかで埋まらないときは入ることもある）。
+    「🚫 同じ日に入れたくない先生の組（任意）」：2人以上を選んで組を足すと、その組の中で、同じ日に当直（日直・宿直を問わず）に
+    2人以上が入らないように、なるべく避ける（ほかで埋まらないときは入ることもある）。
     """
     pairs = [list(p) for p in st.session_state.get(AVOID_PAIRS_KEY, [])]
+    chip = ("background:#fff;border:1.5px solid #c5ccd6;border-radius:999px;padding:1px 12px;font-weight:800;color:#24405f")
+    # 目立つ枠：紫の太い枠と薄い紫の背景。見出しは大きく
+    st.markdown("<style>.st-key-avoid_pairs_box{border:2.5px solid #7048e8 !important;background:#f6f3ff;border-radius:14px;"
+                "padding:12px 16px 12px;box-shadow:0 2px 8px rgba(112,72,232,.15)}"
+                ".st-key-avoid_pairs_box [data-testid='stButton'] button[kind='secondary']{background:#fff}</style>", unsafe_allow_html=True)
     with st.container(key="avoid_pairs_box", border=True):
-        st.markdown("<div style='font-weight:800;color:#24405f;font-size:1.02rem'>🚫 同じ日に入れたくない先生の組み合わせ（任意）</div>"
-                    "<div style='font-size:.84rem;color:#5b6472;margin:2px 0 6px'>2人を選んで足すと、その2人が<b>同じ日に当直（日直・宿直を問わず）</b>に入らないように、"
-                    "なるべく避けます。ほかの先生で埋まらないときは、同じ日になることもあります。</div>", unsafe_allow_html=True)
-        c1, c2, c3 = st.columns([2, 2, 1.4], vertical_alignment="bottom")
-        c1.selectbox("先生", names, index=None, key="avoid_pick_a", placeholder="1人目を選ぶ")
-        c2.selectbox("先生", [n for n in names if n != st.session_state.get("avoid_pick_a")], index=None, key="avoid_pick_b",
-                     placeholder="2人目を選ぶ")
-        c3.button("➕ 組み合わせを足す", key="avoid_pair_add", on_click=_avoid_pair_add, use_container_width=True)
+        st.markdown("<div style='font-weight:900;color:#5f3dc4;font-size:1.12rem'>🚫 同じ日に入れたくない先生の組（任意）</div>"
+                    "<div style='font-size:.84rem;color:#5b6472;margin:2px 0 6px'>先生を2人以上選んで組を足すと、その組の中で"
+                    "<b>同じ日に当直（日直・宿直を問わず）に2人以上が入らない</b>ように、なるべく避けます。"
+                    "ほかの先生で埋まらないときは、同じ日になることもあります。</div>", unsafe_allow_html=True)
+        c1, c2 = st.columns([4, 1.4], vertical_alignment="bottom")
+        c1.multiselect("先生（2人以上）", names, key="avoid_pick_set", placeholder="組にする先生を選ぶ（何人でも）")
+        c2.button("➕ 組を足す", key="avoid_pair_add", on_click=_avoid_pair_add, use_container_width=True)
         msg = st.session_state.pop("avoid_pair_msg", None)
         if msg:
             st.warning(msg)
         if pairs:
-            for i, (a, b) in enumerate(pairs):
-                missing = [n for n in (a, b) if n not in names]
+            for i, grp in enumerate(pairs):
+                missing = [n for n in grp if n not in names]
                 r1, r2 = st.columns([5, 1], vertical_alignment="center")
                 r1.markdown(
-                    "<div style='display:flex;align-items:center;gap:8px;font-size:.95rem'>"
-                    f"<span style='background:#fff;border:1.5px solid #c5ccd6;border-radius:999px;padding:1px 12px;font-weight:800;color:#24405f'>{html_escape(a)}</span>"
-                    "<span style='color:#c92a2a;font-weight:900'>⇔</span>"
-                    f"<span style='background:#fff;border:1.5px solid #c5ccd6;border-radius:999px;padding:1px 12px;font-weight:800;color:#24405f'>{html_escape(b)}</span>"
-                    "<span style='color:#5b6472;font-size:.82rem'>同じ日はなるべく避ける</span>"
+                    "<div style='display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:.95rem'>"
+                    + "<span style='color:#c92a2a;font-weight:900'>・</span>".join(f"<span style='{chip}'>{html_escape(n)}</span>" for n in grp)
+                    + f"<span style='color:#5b6472;font-size:.82rem;margin-left:4px'>{'同じ日はなるべく避ける' if len(grp) == 2 else 'この中で、同じ日は2人以上にしない（なるべく）'}</span>"
                     + (f"<span style='color:#b54708;font-size:.8rem'>（{html_escape('・'.join(missing))}先生は今の医師条件にいません）</span>" if missing else "")
                     + "</div>", unsafe_allow_html=True)
-                r2.button("✕ 外す", key=f"avoid_pair_rm_{i}_{a}_{b}", on_click=_avoid_pair_remove, args=(i,), use_container_width=True)
+                r2.button("✕ 外す", key=f"avoid_pair_rm_{i}_{'_'.join(grp)}", on_click=_avoid_pair_remove, args=(i,), use_container_width=True)
         else:
-            st.caption("まだ組み合わせはありません。")
+            st.caption("まだ組はありません。")
     return pairs
 
 

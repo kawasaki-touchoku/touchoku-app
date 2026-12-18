@@ -475,7 +475,7 @@ def work_state_restore():
     if "uncount_locked" in data and data.get("locked"):   # 古い途中保存（スイッチがなかったころ）・別途決定のない保存は入れない＝最初からオン
         st.session_state[f"uncount_locked_{y}_{m}"] = bool(data.get("uncount_locked"))
     if isinstance(data.get("avoid_pairs"), list):   # 🚫 同じ日に入れたくない先生の組み合わせ（古い保存にはないので、そのときは今のまま）
-        st.session_state[AVOID_PAIRS_KEY] = [list(x) for x in data["avoid_pairs"] if isinstance(x, (list, tuple)) and len(x) == 2]
+        st.session_state[AVOID_PAIRS_KEY] = [list(x) for x in data["avoid_pairs"] if isinstance(x, (list, tuple)) and len(x) >= 2]
     st.session_state[f"next_month_special_holiday_{y}_{m}"] = bool(data.get("next_special"))
     for name, cv in (data.get("comments") or {}).items():
         if isinstance(cv, (list, tuple)) and cv and str(cv[0]).strip():
