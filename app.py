@@ -4216,6 +4216,19 @@ def remote_sync_doctors(doctor_rows):
     remote_rewrite("tokens", rows)
 
 
+def pm_duty_mismatch(doctor_rows, tokens):
+    """医師条件の表の「翌日PM duty」と、先生側の画面（専用URL）で使っている翌日PM dutyが違う先生の名前。"""
+    norm = lambda v: ",".join(pm_duty_weekdays_labels(v))
+    return [name for name, pm in doctor_rows
+            if name in tokens and norm(pm) != norm(tokens[name].get("翌日PM duty", ""))]
+
+
+def pm_duty_weekdays_labels(text):
+    """「水、木」「木,水」なども同じ並び（月〜日の順）の曜日のリストにする（比べるため）。"""
+    t = clean_text(text)
+    return [w for w in WEEKDAYS_JA if w in t]
+
+
 def remote_regenerate_key(name):
     rows = []
     for doc, r in remote_tokens().items():
@@ -6859,7 +6872,8 @@ def remote_admin_panel(year, month, doctor_rows, custom_holidays, next_month_spe
                 remote_save_settings(**{"締め切り": False})
                 st.rerun()
             if c3.button("締め切り日・休日設定を更新", key="remote_update", use_container_width=True,
-                         help="受付中に締め切り日や先生の名簿を変えた場合に押します（上のカレンダーの「休日にする」「別途決定」は自動で反映されます）。"):
+                         help="受付中に締め切り日・先生の名簿・翌日PM dutyを変えた場合に押します（上のカレンダーの「休日にする」「別途決定」は自動で反映されます）。"):
+                remote_sync_doctors(doctor_rows)   # 名簿に足した先生のURLを用意し、翌日PM dutyも先生側の画面にそろえる（URLは変わらない）
                 remote_save_settings(**{"特別休日": ",".join(map(str, sorted(custom_holidays))),
                                         "翌月1日特別休日": bool(next_month_special_holiday), "締め切り日": deadline,
                                         "入力不可日": locked_text, ROSTER_SETTING: roster_setting_value(doctor_rows)})
@@ -6868,6 +6882,12 @@ def remote_admin_panel(year, month, doctor_rows, custom_holidays, next_month_spe
             if doctor_rows and roster_from_settings(settings) != [n for n, _ in doctor_rows]:
                 st.warning("先生側の画面の「ほかの先生の平均」で数える先生が、いまの名簿と違います。"
                            "いまの名簿にそろえるには「締め切り日・休日設定を更新」を押してください。")
+            # 医師条件の表の翌日PM dutyを、受付を始めたあとに変えたとき（先生側のカレンダーの⚠が古いまま）
+            _pm_diff = pm_duty_mismatch(doctor_rows, tokens) if doctor_rows else []
+            if _pm_diff:
+                st.warning("先生側の画面の「翌日PM duty」（カレンダーの⚠）が、いまの医師条件と違います："
+                           + "、".join(_pm_diff[:8]) + ("…" if len(_pm_diff) > 8 else "")
+                           + "。そろえるには「締め切り日・休日設定を更新」を押してください（当直案の計算は、いまの医師条件で行います）。")
             # 上のカレンダーの「休日にする」「別途決定」を変えたら、先生側の画面にも自動で反映する
             saved_holidays = parse_holiday_list(settings.get("特別休日", ""))
             saved_next = settings.get("翌月1日特別休日", "") == "True"
