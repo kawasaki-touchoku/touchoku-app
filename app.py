@@ -3921,6 +3921,8 @@ REMOTE_SHEETS = {
     "saved_base": ["保存ID", "保存日時", "年月", "番号", "内容"],
     # 年間の当直回数（通常版・期間指定版で共通。医師条件とは別に1つだけ残す）
     "saved_annual": ["保存ID", "保存日時", "年月", "番号", "内容"],
+    # 閲覧用の画面（…/?mode=view）が見られた日時（閲覧用パスワードを入れて開いたときに1行。誰が見たかは残さない）
+    "閲覧の記録": ["日時"],
 }
 BASE_STATE_SHEETS = {"legacy": None, "history": "saved_base"}
 ANNUAL_STORE_SHEETS = {"legacy": None, "history": "saved_annual"}
@@ -9862,6 +9864,52 @@ def doctor_ng_self_summary(tokens, submissions, doctor, y, m, holidays, next_spe
         unsafe_allow_html=True)
 
 
+def view_log_record():
+    """閲覧用の画面が見られた日時を1行残す。記録できなくても、画面はそのまま見られるようにする。"""
+    try:
+        remote_append("閲覧の記録", [remote_now()])
+    except Exception:
+        pass
+
+
+def view_log_footer():
+    """閲覧用の画面のいちばん下：見られた回数（合計・今月・最後）と、最近30回の日時。パスワードを入れたあとだけ出す。"""
+    if not st.session_state.get("view_ok"):
+        return
+    try:
+        rows = remote_read("閲覧の記録")
+    except Exception:
+        return
+    times = []
+    for r in rows:
+        try:
+            times.append(datetime.datetime.strptime(str(r.get("日時", "")).strip(), "%Y/%m/%d %H:%M:%S"))
+        except ValueError:
+            continue
+    times.sort(reverse=True)
+    now = datetime.datetime.strptime(remote_now(), "%Y/%m/%d %H:%M:%S")
+    this_month = sum(1 for t in times if (t.year, t.month) == (now.year, now.month))
+    last = f"{times[0].month}/{times[0].day}（{WEEKDAYS_JA[times[0].weekday()]}）{times[0]:%H:%M}" if times else "－"
+    st.markdown(
+        "<div style='margin-top:36px;border-top:1px solid #eee;padding-top:10px;font-size:.8rem;color:#7b8594'>"
+        f"👀 この画面が見られた回数：<b style='color:#4a5563'>合計 {len(times)}回</b>　／　"
+        f"今月 <b style='color:#4a5563'>{this_month}回</b>　／　最後 <b style='color:#4a5563'>{last}</b></div>",
+        unsafe_allow_html=True)
+    if times:
+        with st.expander("見られた日時（新しい順・最近30回）", expanded=False):
+            st.markdown(
+                "<style>.vlog,.vlog tr,.vlog th,.vlog td{border:none !important;background:none !important}"
+                ".vlog th,.vlog td{padding:1px 18px 1px 0 !important}</style>"
+                "<table class='vlog' style='border-collapse:collapse;font-size:.78rem;color:#5b6472;margin:0'>"
+                "<tr><th style='text-align:left;font-weight:normal;color:#8a94a3;padding:2px 16px 2px 0'>日時</th>"
+                "<th style='text-align:left;font-weight:normal;color:#8a94a3'>曜日</th></tr>"
+                + "".join(f"<tr><td style='padding:2px 16px 2px 0'>{t:%Y/%m/%d %H:%M}</td><td>{WEEKDAYS_JA[t.weekday()]}</td></tr>"
+                          for t in times[:30])
+                + "</table><div style='font-size:.72rem;color:#a0a8b3;margin-top:4px'>閲覧用パスワードを入れて見られたときに1回と数えます"
+                  "（同じ人が画面を開いたままなら1回）。誰が見たかは記録しません。</div>",
+                unsafe_allow_html=True)
+
+
 def staff_view_page():
     """
     閲覧専用の画面（…/?mode=view）。閲覧用パスワード（view_password）を入れた人だけが、
@@ -9883,6 +9931,7 @@ def staff_view_page():
         if ok:
             if pw == str(view_password):
                 st.session_state["view_ok"] = True
+                view_log_record()   # 👀 見られた回数として1回数える（同じ画面を開いたままなら、このあとは数えない）
                 st.rerun()
             st.error("パスワードが違います。")
         st.caption("管理用パスワードとは別のパスワードです。")
@@ -10252,6 +10301,7 @@ except AttributeError:
 # 閲覧用の画面：…/?mode=view（閲覧用パスワードで、医師条件だけを見られる）
 if _mode == "view":
     staff_view_page()
+    view_log_footer()   # 👀 いちばん下に、見られた回数と日時
     st.stop()
 # 使い方：…/?mode=manual（別のタブで開く使い方のページ。パスワードなしで開ける）
 if _mode == "manual":
