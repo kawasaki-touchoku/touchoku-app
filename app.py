@@ -6109,6 +6109,7 @@ def doctor_entry_page(key):
         "（前に保存した内容は、新しい内容に置き換わります）。"
     )
     doctor_notice_box()   # 📢 先生へのお願い（働き方改革・NGが多いときの調整・遅延不可）
+    doctor_view_link_box()   # 👀 閲覧用の画面へのリンク（パスワードのありかの案内つき）
     just_saved = st.session_state.pop("remote_just_saved", False)
     if just_saved:
         try:
@@ -6262,6 +6263,7 @@ def doctor_entry_page_period(key):
         "（前に保存した内容は、新しい内容に置き換わります）。"
     )
     doctor_notice_box()   # 📢 先生へのお願い（働き方改革・NGが多いときの調整・遅延不可）
+    doctor_view_link_box()   # 👀 閲覧用の画面へのリンク（パスワードのありかの案内つき）
     just_saved = st.session_state.pop("remote_just_saved", False)
     if just_saved:
         try:
@@ -6551,6 +6553,22 @@ def doctor_notice_box():
         + "".join(f"<div style='font-weight:700;color:#3d2a14;line-height:1.7'>・{html_escape(t)}</div>" for t in DOCTOR_NOTICE_LINES)
         + "</div>", unsafe_allow_html=True)
 PAPER_NOTES_KEY = "paper_form_notes"
+
+VIEW_PASSWORD_HINT = "閲覧用のパスワードは「テスト内科　梅男」にあります。"
+
+
+def doctor_view_link_box():
+    """先生用のURLの画面：「先生へのお願い」のすぐ下に、閲覧用の画面へのリンク（パスワードのありかの案内つき）。"""
+    base = str(remote_secret("app_url", DEFAULT_APP_URL)).rstrip("/")
+    st.markdown(
+        "<div style='display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;border:1.5px solid #8aa4c8;background:#f3f7fc;"
+        "border-radius:12px;padding:9px 16px;margin:-4px 0 14px'>"
+        f"<a href='{html_escape(base)}/?mode=view' target='_blank' rel='noopener' style='display:inline-block;background:#3b5b92;color:#fff;"
+        "font-weight:800;text-decoration:none;border-radius:8px;padding:5px 14px'>👀 閲覧用の画面を開く ↗</a>"
+        "<span style='color:#24405f;font-size:.9rem'>医師条件・グループの設定・年間の当直回数を見られます（別のタブで開きます）。<br>"
+        f"<b>{html_escape(VIEW_PASSWORD_HINT)}</b></span></div>",
+        unsafe_allow_html=True)
+
 
 
 def paper_ng_form_xlsx(title, days, notes, show_locked=False):
