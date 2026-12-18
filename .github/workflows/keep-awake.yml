@@ -1,0 +1,73 @@
+# 当直作成アプリが眠らないように（Streamlit Community Cloud は12時間だれも開かないとスリープする）、
+# 6時間ごとにブラウザでトップページを開く。眠っていたら「Yes, get this app back up!」を押して起こす。
+# 開くだけで、パスワードは使わない・何も保存しない。
+# 手で動かすとき：GitHub の「Actions」→「アプリを起こしておく」→「Run workflow」
+name: アプリを起こしておく
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"   # 6時間ごと（日本時間 3:17・9:17・15:17・21:17 ごろ。GitHub が混んでいると少し遅れる）
+  workflow_dispatch:
+
+jobs:
+  open-app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      APP_URL: https://touchoku-app.streamlit.app/
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: ブラウザを用意する
+        run: |
+          pip install playwright==1.49.1
+          python -m playwright install --with-deps chromium
+      - name: アプリを開く（眠っていたら起こす）
+        run: |
+          cat > open_app.py <<'PY'
+          import os, re, sys, time
+          from playwright.sync_api import sync_playwright
+
+          URL = os.environ["APP_URL"]
+          WAKE = re.compile(r"get this app back up", re.I)
+          TITLE = "当直作成アプリ"
+
+          def app_ready(page):
+              for f in page.frames:
+                  try:
+                      if f.get_by_text(TITLE).count() > 0:
+                          return True
+                  except Exception:
+                      pass
+              return False
+
+          with sync_playwright() as p:
+              b = p.chromium.launch()
+              page = b.new_page(viewport={"width": 1280, "height": 900})
+              page.goto(URL, wait_until="domcontentloaded", timeout=120000)
+              woke = False
+              deadline = time.time() + 600   # 起きるまで最大10分待つ
+              while time.time() < deadline:
+                  if app_ready(page):
+                      break
+                  btn = page.get_by_role("button", name=WAKE)
+                  if not woke and btn.count() > 0:
+                      print("眠っていたので、起こします")
+                      btn.first.click()
+                      woke = True
+                  time.sleep(5)
+              ok = app_ready(page)
+              page.screenshot(path="app.png")
+              b.close()
+          print("アプリが開きました" + ("（眠っていたので起こしました）" if woke else "") if ok else "アプリが開けませんでした")
+          sys.exit(0 if ok else 1)
+          PY
+          python open_app.py
+      - name: 開けなかったときの画面を残す
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-screenshot
+          path: app.png
+          retention-days: 7
