@@ -6153,7 +6153,7 @@ def doctor_entry_page(key):
 </div>""", unsafe_allow_html=True)
 
     locked_days = set(parse_holiday_list(settings.get("入力不可日", "")))
-    # 自分のNGの回数と、ほかの提出済みの先生の平均（1人ずつの回数は出さない）
+    # 自分のNGが、ほかの提出済みの先生（3人以上）の平均より多いときだけ注意を出す（1人ずつの回数は出さない）
     doctor_ng_self_summary(tokens, remote_latest_submissions(f"{year}-{month}"), doctor, year, month, holidays, next_special,
                            locked_days, roster=roster_from_settings(settings))
 
@@ -6306,7 +6306,7 @@ def doctor_entry_page_period(key):
 </div>""", unsafe_allow_html=True)
 
     locked_days = set(parse_holiday_list(settings.get("入力不可日", "")))
-    # 自分のNGの回数と、ほかの提出済みの先生の平均（1人ずつの回数は出さない）
+    # 自分のNGが、ほかの提出済みの先生（3人以上）の平均より多いときだけ注意を出す（1人ずつの回数は出さない）
     doctor_ng_self_summary(tokens, remote_latest_submissions(P.key), doctor, year, month, holidays, next_special,
                            {d for d in locked_days if 1 <= d <= P.n}, P, roster=roster_from_settings(settings))
 
@@ -9853,16 +9853,23 @@ def view_ng_matrix(data, df):
         st.info("この保存のNG日は、表にできませんでした。")
 
 
+NG_OVER_MIN_OTHERS = 3   # ほかの先生が何人以上提出してから、平均と比べて注意を出すか（少ないと平均がぶれるため）
+
+
 def doctor_ng_self_summary(tokens, submissions, doctor, y, m, holidays, next_special, locked_days, P=None, roster=None):
     """
-    先生用のURLの画面：NG入力のカレンダーのすぐ上に、自分のNGの回数と、ほかの提出済みの先生の平均だけを出す
-    （ほかの先生の回数は1人ずつは出さない）。数え方：平日1回・休日は日直と宿直で1回ずつ。翌日PM dutyの日・別途決定の日は数えない。
+    先生用のURLの画面：自分のNGの回数が、ほかの提出済みの先生の平均より多いときだけ、NG入力のカレンダーのすぐ上に注意を出す
+    （平均以下のとき・まだ保存していないとき・ほかの提出が NG_OVER_MIN_OTHERS 人より少ないときは何も出さない）。
+    ほかの先生の回数は1人ずつは出さない。数え方：平日1回・休日は日直と宿直で1回ずつ。翌日PM dutyの日・別途決定の日は数えない。
     """
     names = list(roster) if roster else [n for n in tokens if str(n).strip()]
     if doctor not in names:
         names.append(doctor)
     done = [n for n in names if n in submissions]
-    if not done:
+    if doctor not in done:
+        return
+    others_done = [n for n in done if n != doctor]
+    if len(others_done) < NG_OVER_MIN_OTHERS:
         return
     try:
         staff = pd.DataFrame([{"先生の名前": n, "翌日PM duty": (tokens.get(n) or {}).get("翌日PM duty", ""),
@@ -9871,15 +9878,24 @@ def doctor_ng_self_summary(tokens, submissions, doctor, y, m, holidays, next_spe
         times = {r['name']: matrix_ng_times(r['cells'], days) for r in rows}
     except Exception:
         return
-    others = [times[n] for n in done if n != doctor and n in times]
-    mine = f"<b style='font-size:1.15rem'>{times[doctor]}</b> 回" if doctor in times else "<span style='color:#8a94a6'>まだ保存していません</span>"
-    avg = (f"<b style='font-size:1.15rem'>{sum(others) / len(others):.1f}</b> 回"
-           f"<span style='color:#6a7686;font-size:.78rem'>（提出済み {len(others)}人）</span>") if others else \
-        "<span style='color:#8a94a6'>まだほかに提出した先生はいません</span>"
+    others = [times[n] for n in others_done if n in times]
+    if doctor not in times or len(others) < NG_OVER_MIN_OTHERS:
+        return
+    mine, avg = times[doctor], sum(others) / len(others)
+    if mine <= avg:
+        return
+    diff = mine - avg
     st.markdown(
-        "<div style='display:flex;flex-wrap:wrap;gap:6px 22px;align-items:baseline;background:#f3f6fa;border:1px solid #c5d0de;"
-        "border-radius:10px;padding:8px 14px;margin:6px 0 4px;color:#24405f'>"
-        f"<div>📊 あなたのNG：{mine}</div><div>ほかの先生の平均：{avg}</div></div>"
+        "<div style='display:flex;flex-wrap:wrap;gap:6px 22px;align-items:baseline;background:#fff4e6;border:2px solid #f08c00;"
+        "border-radius:10px;padding:8px 14px;margin:6px 0 4px;color:#5c3200'>"
+        f"<div>📊 あなたのNG：<b style='font-size:1.3rem;color:#d9480f'>{mine}</b> 回</div>"
+        f"<div>ほかの先生の平均：<b style='font-size:1.15rem'>{avg:.1f}</b> 回"
+        f"<span style='color:#8a6a4a;font-size:.78rem'>（提出済み {len(others)}人）</span></div></div>"
+        "<div style='background:#fff4e6;border-left:5px solid #f08c00;border-radius:8px;padding:8px 12px;margin:0 0 6px;"
+        "color:#5c3200;line-height:1.6'>"
+        f"<div style='font-weight:900;color:#d9480f'>⚠ ほかの先生より NG が多くなっています（平均より {diff:.1f}回 多い）</div>"
+        "NGが多いと当直が決められないことがあります。<br>"
+        "NGが多い場合、担当者から調整をお願いすることがあります。</div>"
         "<div style='font-size:.75rem;color:#6a7686;margin:0 0 8px'>保存したNGで数えます（休日の日直・宿直は1回ずつ。翌日PM dutyの日は数えません）。</div>",
         unsafe_allow_html=True)
 
