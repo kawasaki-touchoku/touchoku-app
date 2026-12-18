@@ -3144,7 +3144,7 @@ def add_type_cap(model, worked, forced_vars, cap, bound):
     model.Add(sum(worked) <= cap + extra)
 
 
-def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None, probe_seed=None, probe_hint=frozenset(), uncount_locked=False):
+def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None, probe_seed=None, probe_hint=frozenset(), uncount_locked=False, avoid_pairs=()):
     # probe_seed：🎲 空きやすい枠の種類を調べるときだけ渡す（全部埋まる案の計算は飛ばし、優先順位を同じ＋ランダムにして、枠の種類ごとの空き枠の数だけ返す）
     # probe_hint：今の当直案 {(日, 先生, 枠)}（計算の出発点にする）
     locked_days = set(locked_days)   # 「別途決定」の日：別の方法で当番を決めるので、ここでは割り当てない（確定当直だけ残す）
@@ -3415,6 +3415,7 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
     # 枠ごとの上限が空欄の枠は、できれば3回まで（1つの枠に偏らないように）
     objective_terms += soft_cap_terms(model, doctors, cdays, daily_active_shifts, shifts, soft_caps)
     objective_terms += slot_repeat_terms(model, doctors, cdays, daily_active_shifts, shifts)   # なるべくいろいろな枠に
+    objective_terms += avoid_pair_terms(model, doctors, days, daily_active_shifts, shifts, avoid_pairs)   # 同じ日に入れたくない先生の組み合わせ
     # 回数の勾配：枠に余裕があるとき、グループごとに回数を多め・少なめにする（対象外のグループは入れない）
     objective_terms += group_level_terms(model, doctors, worked_all, staff_df)
     # 多め希望（病棟/外来・宿直/日直・平日/休日）：希望の種類に寄せる（月の回数は増やさない）
@@ -3492,6 +3493,8 @@ def _generate_shift_core(target_year, target_month, staff_df, custom_holidays, m
         relax_model.Minimize(missing_score * (excess_bound + 1) + sum(r_excess))
         # 枠ごとの上限が空欄の枠（できれば3回まで）の、4回目以上の分（2段目で減らす）
         relax_soft_terms = soft_cap_terms(relax_model, doctors, cdays, daily_active_shifts, r_shifts, soft_caps)
+        # 同じ日に入れたくない先生の組み合わせも、空き枠が残るときの2段目でできるだけ避ける
+        relax_soft_terms += avoid_pair_terms(relax_model, doctors, days, daily_active_shifts, r_shifts, avoid_pairs)
 
         relax_solver = cp_model.CpSolver()
         relax_solver.parameters.max_time_in_seconds = 15.0
@@ -3590,7 +3593,7 @@ def summarize_probe(results, runs, ref=None):
 
 
 def probe_shortage_slots(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None,
-                         next_month_special_holiday=False, locked_days=(), annual_balance=None, runs=PROBE_RUNS, current=None, uncount_locked=False):
+                         next_month_special_holiday=False, locked_days=(), annual_balance=None, runs=PROBE_RUNS, current=None, uncount_locked=False, avoid_pairs=()):
     """🎲 通常版：優先順位を同じにして runs 回作り、枠の種類ごとの空き枠を数える。"""
     staff_df, errors = validate_staff_inputs(staff_df, target_year, target_month)
     if errors or staff_df.empty:
@@ -3604,14 +3607,14 @@ def probe_shortage_slots(target_year, target_month, staff_df, custom_holidays, m
         try:
             results.append(_generate_shift_core(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df,
                                                 next_month_special_holiday, None, locked_days, annual_balance,
-                                                probe_seed=random.randint(1, 10 ** 9), probe_hint=hint, uncount_locked=uncount_locked))
+                                                probe_seed=random.randint(1, 10 ** 9), probe_hint=hint, uncount_locked=uncount_locked, avoid_pairs=avoid_pairs))
         except Exception:
             pass
     return summarize_probe(results, runs, probe_current_missing(current))
 
 
 def period_probe_shortage_slots(P, staff_df, custom_holidays, multi_slots_dict, fixed_df=None,
-                                next_month_special_holiday=False, locked_days=(), annual_balance=None, runs=PROBE_RUNS, current=None, uncount_locked=False):
+                                next_month_special_holiday=False, locked_days=(), annual_balance=None, runs=PROBE_RUNS, current=None, uncount_locked=False, avoid_pairs=()):
     """🎲 期間指定版：優先順位を同じにして runs 回作り、枠の種類ごとの空き枠を数える。"""
     staff_df, errors = period_validate_staff_inputs(staff_df, P)
     if errors or staff_df.empty:
@@ -3625,7 +3628,7 @@ def period_probe_shortage_slots(P, staff_df, custom_holidays, multi_slots_dict, 
         try:
             results.append(_period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_df,
                                                  next_month_special_holiday, None, locked_days, annual_balance,
-                                                 probe_seed=random.randint(1, 10 ** 9), probe_hint=hint, uncount_locked=uncount_locked))
+                                                 probe_seed=random.randint(1, 10 ** 9), probe_hint=hint, uncount_locked=uncount_locked, avoid_pairs=avoid_pairs))
         except Exception:
             pass
     return summarize_probe(results, runs, probe_current_missing(current))
@@ -3742,7 +3745,7 @@ def probe_panel(probe_fn, signature):
             st.markdown(probe_result_html(res, stale=stale), unsafe_allow_html=True)
 
 
-def generate_shift(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None, uncount_locked=False):
+def generate_shift(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None, uncount_locked=False, avoid_pairs=()):
     staff_df, errors = validate_staff_inputs(staff_df, target_year, target_month)
     fixed_df, fixed_errors = validate_fixed_inputs(fixed_df, staff_df.get('先生の名前', pd.Series(dtype=str)).tolist(), target_year, target_month, custom_holidays)
     errors += fixed_errors
@@ -3755,12 +3758,13 @@ def generate_shift(target_year, target_month, staff_df, custom_holidays, multi_s
             if not is_holiday_date(dt, target_year, target_month, custom_holidays):
                 errors.append(f'{d}日の日直増員：先にカレンダーでその日を「休日にする」にしてください。')
     if errors: return None, False, errors, None, None
-    result, success, warnings, past, future = _generate_shift_core(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance, uncount_locked=uncount_locked)
+    result, success, warnings, past, future = _generate_shift_core(target_year, target_month, staff_df, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance, uncount_locked=uncount_locked, avoid_pairs=avoid_pairs)
     if result is not None:
         warnings += outside_fixed_notes(fixed_df, staff_df['先生の名前'].astype(str).tolist(),
                                         lambda dt: (dt.year, dt.month) == (target_year, target_month), target_year, target_month)
         warnings += audit_schedule(result, staff_df, target_year, target_month, custom_holidays, multi_slots_dict, past, future, next_month_special_holiday,
                                    uncounted=locked_days if uncount_locked else ())
+        warnings += avoid_pair_warnings(result, avoid_pairs, lambda d: f"{target_month}/{d}")   # 同じ日に入れたくない2人が同じ日になった日
         success = not any('⚠️不足' in str(v) for s in ALL_SHIFT_TYPES for v in result[s])
     return result, success, list(dict.fromkeys(warnings)), past, future
 
@@ -4535,6 +4539,8 @@ def work_state_restore():
         st.session_state[f"lock_{y}_{m}_{int(d)}"] = True
     if "uncount_locked" in data and data.get("locked"):   # 古い途中保存（スイッチがなかったころ）・別途決定のない保存は入れない＝最初からオン
         st.session_state[f"uncount_locked_{y}_{m}"] = bool(data.get("uncount_locked"))
+    if isinstance(data.get("avoid_pairs"), list):   # 🚫 同じ日に入れたくない先生の組み合わせ（古い保存にはないので、そのときは今のまま）
+        st.session_state[AVOID_PAIRS_KEY] = [list(x) for x in data["avoid_pairs"] if isinstance(x, (list, tuple)) and len(x) == 2]
     st.session_state[f"next_month_special_holiday_{y}_{m}"] = bool(data.get("next_special"))
     for name, cv in (data.get("comments") or {}).items():
         if isinstance(cv, (list, tuple)) and cv and str(cv[0]).strip():
@@ -4550,7 +4556,7 @@ def work_state_restore():
     for slot, rank in (data.get("priority") or {}).items():
         st.session_state[f"shortage_priority_{slot}"] = int(rank)
     if data.get("paper_notes") is not None:   # 紙で配る当直不可日の用紙の注意書き
-        st.session_state[PAPER_NOTES_KEY] = str(data["paper_notes"])
+        st.session_state[PAPER_NOTES_KEY] = paper_notes_upgrade(str(data["paper_notes"]))
         st.session_state.pop("paper_form_notes_edit", None)
     st.session_state["restored_state"] = data
     st.session_state.pop("fixed_src", None)   # 確定当直の表も、読み込んだ内容で作り直す
@@ -4687,6 +4693,7 @@ def base_state_register(year, month):
             df[col] = ""
     data = {"year": year, "month": month, "staff_csv": df.to_csv(index=False),
             "group_rules": st.session_state.get("group_rules_current", default_group_rules()),
+            "avoid_pairs": [list(x) for x in st.session_state.get(AVOID_PAIRS_KEY, [])],   # 同じ日に入れたくない先生の組み合わせも引き継ぐ
             "paper_notes": st.session_state.get(PAPER_NOTES_KEY, PAPER_NOTES_DEFAULT)}
     text = json.dumps(data, ensure_ascii=False)
     now = remote_now()
@@ -4760,8 +4767,10 @@ def carry_over_from(year, month, source, prev_at, prev_data):
     state["staff_csv"] = df.to_csv(index=False)
     if data.get("group_rules"):
         state["group_rules"] = data["group_rules"]   # グループの設定も引き継ぐ
+    if isinstance(data.get("avoid_pairs"), list):   # 同じ日に入れたくない先生の組み合わせも引き継ぐ
+        st.session_state[AVOID_PAIRS_KEY] = [list(x) for x in data["avoid_pairs"] if isinstance(x, (list, tuple)) and len(x) == 2]
     if data.get("paper_notes") is not None:   # 紙で配る用紙の注意書きも引き継ぐ
-        st.session_state[PAPER_NOTES_KEY] = str(data["paper_notes"])
+        st.session_state[PAPER_NOTES_KEY] = paper_notes_upgrade(str(data["paper_notes"]))
         st.session_state.pop("paper_form_notes_edit", None)
     state.pop("annual", None)   # 年間の当直回数は引き継がない（「📊 年間の当直回数」で、保存してある分をいつも読み込む）
     st.session_state["restored_state"] = state
@@ -6015,6 +6024,7 @@ def doctor_entry_page(key):
         + "締め切りまでは、何度でも保存し直せます。**最後に保存した内容が採用されます**"
         "（前に保存した内容は、新しい内容に置き換わります）。"
     )
+    doctor_notice_box()   # 📢 先生へのお願い（働き方改革・NGが多いときの調整・遅延不可）
     just_saved = st.session_state.pop("remote_just_saved", False)
     if just_saved:
         try:
@@ -6167,6 +6177,7 @@ def doctor_entry_page_period(key):
         + "締め切りまでは、何度でも保存し直せます。**最後に保存した内容が採用されます**"
         "（前に保存した内容は、新しい内容に置き換わります）。"
     )
+    doctor_notice_box()   # 📢 先生へのお願い（働き方改革・NGが多いときの調整・遅延不可）
     just_saved = st.session_state.pop("remote_just_saved", False)
     if just_saved:
         try:
@@ -6435,7 +6446,26 @@ def undo_remote_import(year, month, names):
 # ==========================================
 # 紙で配る「当直不可日」の用紙（Excel・A4縦1枚）。先生方の専用URLの入力画面に近い見た目にする
 # ==========================================
-PAPER_NOTES_DEFAULT = "記名なき者は無効とさせていただきます。\n働き方改革を考慮ください。\n遅延は一切認めません。"
+# 先生へのお願い（先生用のURLの画面と、紙で配る用紙の注意書きの両方に出す）
+DOCTOR_NOTICE_LINES = ["働き方改革を考慮ください。NGが多い場合、調整をお願いすることがあります。", "遅延は一切認めません。"]
+PAPER_NOTES_DEFAULT = "\n".join(DOCTOR_NOTICE_LINES)
+
+
+PAPER_NOTES_OLD_DEFAULT = "記名なき者は無効とさせていただきます。\n働き方改革を考慮ください。\n遅延は一切認めません。"
+
+
+def paper_notes_upgrade(notes):
+    """前の初期設定の注意書きのままの保存は、今の初期設定（記名の一文なし・NGが多いときの調整の一文入り）にそろえる。自分で書き換えたものはそのまま。"""
+    return PAPER_NOTES_DEFAULT if str(notes).strip() == PAPER_NOTES_OLD_DEFAULT else notes
+
+
+def doctor_notice_box():
+    """先生用のURLの画面：締め切りの案内のすぐ下に、目立つ枠で「先生へのお願い」を出す。"""
+    st.markdown(
+        "<div style='border:2px solid #e8590c;background:#fff4e6;border-radius:12px;padding:10px 16px;margin:4px 0 14px'>"
+        "<div style='font-weight:900;color:#c2410c;font-size:1.05rem;margin-bottom:4px'>📢 先生へのお願い</div>"
+        + "".join(f"<div style='font-weight:700;color:#3d2a14;line-height:1.7'>・{html_escape(t)}</div>" for t in DOCTOR_NOTICE_LINES)
+        + "</div>", unsafe_allow_html=True)
 PAPER_NOTES_KEY = "paper_form_notes"
 
 
@@ -7230,7 +7260,7 @@ def period_add_interval_constraints(
                                     past_worked_dates, future_worked_dates, absolute_req_days, absolute_req_specific)
 
 
-def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None, probe_seed=None, probe_hint=frozenset(), uncount_locked=False):
+def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None, probe_seed=None, probe_hint=frozenset(), uncount_locked=False, avoid_pairs=()):
     # probe_seed・probe_hint：🎲 空きやすい枠の種類を調べるときだけ渡す（通常版と同じ）
     target_year, target_month = P.year, P.month
     locked_days = set(locked_days)   # 「別途決定」の日：別の方法で当番を決めるので、ここでは割り当てない（確定当直だけ残す）
@@ -7501,6 +7531,7 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
     # 枠ごとの上限が空欄の枠は、できれば3回まで（1つの枠に偏らないように）
     objective_terms += soft_cap_terms(model, doctors, cdays, daily_active_shifts, shifts, soft_caps)
     objective_terms += slot_repeat_terms(model, doctors, cdays, daily_active_shifts, shifts)   # なるべくいろいろな枠に
+    objective_terms += avoid_pair_terms(model, doctors, days, daily_active_shifts, shifts, avoid_pairs)   # 同じ日に入れたくない先生の組み合わせ
     # 回数の勾配：枠に余裕があるとき、グループごとに回数を多め・少なめにする（対象外のグループは入れない）
     objective_terms += group_level_terms(model, doctors, worked_all, staff_df)
     # 多め希望（病棟/外来・宿直/日直・平日/休日）：希望の種類に寄せる（月の回数は増やさない）
@@ -7578,6 +7609,8 @@ def _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_
         relax_model.Minimize(missing_score * (excess_bound + 1) + sum(r_excess))
         # 枠ごとの上限が空欄の枠（できれば3回まで）の、4回目以上の分（2段目で減らす）
         relax_soft_terms = soft_cap_terms(relax_model, doctors, cdays, daily_active_shifts, r_shifts, soft_caps)
+        # 同じ日に入れたくない先生の組み合わせも、空き枠が残るときの2段目でできるだけ避ける
+        relax_soft_terms += avoid_pair_terms(relax_model, doctors, days, daily_active_shifts, r_shifts, avoid_pairs)
 
         relax_solver = cp_model.CpSolver()
         relax_solver.parameters.max_time_in_seconds = 15.0
@@ -7789,7 +7822,7 @@ def period_audit_schedule(result, staff, P, holidays, multi, past, future, next_
     return warnings
 
 
-def period_generate_shift(P, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None, uncount_locked=False):
+def period_generate_shift(P, staff_df, custom_holidays, multi_slots_dict, fixed_df=None, next_month_special_holiday=False, shortage_priority=None, locked_days=(), annual_balance=None, uncount_locked=False, avoid_pairs=()):
     staff_df, errors = period_validate_staff_inputs(staff_df, P)
     fixed_df, fixed_errors = period_validate_fixed_inputs(fixed_df, staff_df.get('先生の名前', pd.Series(dtype=str)).tolist(), P, custom_holidays)
     errors += fixed_errors
@@ -7801,13 +7834,14 @@ def period_generate_shift(P, staff_df, custom_holidays, multi_slots_dict, fixed_
             if not period_is_holiday(P, d, custom_holidays):
                 errors.append(f'{P.label(d)}の日直増員：先にカレンダーでその日を「休日にする」にしてください。')
     if errors: return None, False, errors, None, None
-    result, success, warnings, past, future = _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance, uncount_locked=uncount_locked)
+    result, success, warnings, past, future = _period_generate_core(P, staff_df, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance, uncount_locked=uncount_locked, avoid_pairs=avoid_pairs)
     if result is not None:
         warnings += outside_fixed_notes(fixed_df, staff_df['先生の名前'].astype(str).tolist(),
                                         lambda dt: P.index(dt) is not None, P.year, P.month)
         result_idx = result.assign(_idx=range(1, len(result) + 1))
         warnings += period_audit_schedule(result_idx, staff_df, P, custom_holidays, multi_slots_dict, past, future, next_month_special_holiday,
                                           uncounted=locked_days if uncount_locked else ())
+        warnings += avoid_pair_warnings(result, avoid_pairs, P.label)   # 同じ日に入れたくない2人が同じ日になった日
         success = not any('⚠️不足' in str(v) for s in ALL_SHIFT_TYPES for v in result[s])
     return result, success, list(dict.fromkeys(warnings)), past, future
 
@@ -8186,6 +8220,51 @@ def soft_cap_terms(model, doctors, days, daily_active_shifts, shifts, soft_caps)
 SLOT_REPEAT_PENALTY = 1000   # 同じ枠の2回目以上1回ごとの減点（休日の偏りを減らす減点と同じ強さ。希望日〈100〜〉より強く、多め希望・△・枠の月3回までより弱い）
 
 
+def avoid_pair_terms(model, doctors, days, daily_active_shifts, shifts, avoid_pairs):
+    """同じ日に入れたくない先生の組み合わせ：2人とも同じ日に当直（日直・宿直を問わず）に入った日ごとに AVOID_PAIR_PENALTY を減点する。"""
+    terms = []
+    docs = set(doctors)
+    for pair in (avoid_pairs or ()):
+        if len(pair) != 2:
+            continue
+        a, b = pair
+        if a not in docs or b not in docs or a == b:
+            continue
+        for d in days:
+            va = [shifts[(d, a, s)] for s in daily_active_shifts[d] if (d, a, s) in shifts]
+            vb = [shifts[(d, b, s)] for s in daily_active_shifts[d] if (d, b, s) in shifts]
+            if not va or not vb:
+                continue
+            any_a, any_b, both = model.NewBoolVar(""), model.NewBoolVar(""), model.NewBoolVar("")
+            model.AddMaxEquality(any_a, va)
+            model.AddMaxEquality(any_b, vb)
+            model.Add(both >= any_a + any_b - 1)
+            terms.append(-AVOID_PAIR_PENALTY * both)
+    return terms
+
+
+def avoid_pair_warnings(result, avoid_pairs, label_of=None):
+    """当直案の中で、同じ日に入れたくない2人が同じ日に入った日を知らせる文。"""
+    out = []
+    if result is None or not avoid_pairs:
+        return out
+    for pair in avoid_pairs:
+        if len(pair) != 2:
+            continue
+        a, b = pair
+        hit = []
+        for i, (_, r) in enumerate(result.iterrows()):
+            names = set()
+            for s_ in ALL_SHIFT_TYPES:
+                if s_ in r:
+                    names |= {x.strip() for x in re.split(r'[、,]', str(r[s_])) if x.strip()}
+            if a in names and b in names:
+                hit.append(label_of(i + 1) if label_of else str(r.get('日付', i + 1)))
+        if hit:
+            out.append(f"🚫 {a}先生と{b}先生が同じ日に入っています：{'・'.join(hit)}（ほかの先生で埋まらなかったため）")
+    return out
+
+
 def slot_repeat_terms(model, doctors, days, daily_active_shifts, shifts):
     """
     同じ先生が同じ枠（A宿直・B宿直・外来宿直・A日直・B日直・外来日直）に2回目以上入るごとに、少しだけ減点する。
@@ -8434,6 +8513,67 @@ def set_group_rules_base(rules, ids=None):
     st.session_state["group_rules_base"] = base
     st.session_state["group_rules_current"] = rules
     st.session_state["group_rules_gen"] = st.session_state.get("group_rules_gen", 0) + 1
+
+
+AVOID_PAIRS_KEY = "avoid_pairs"   # 同じ日に入れたくない先生の組み合わせ（[[先生A, 先生B], ...]）。途中保存に入る
+AVOID_PAIR_PENALTY = 3500   # 同じ日に2人とも当直に入ったとき1日ごとの減点（グループの△〈3000〉・多め希望より強く、枠の月3回まで〈4000〉より弱い）
+
+
+def _avoid_pair_add():
+    a, b = st.session_state.get("avoid_pick_a"), st.session_state.get("avoid_pick_b")
+    pairs = [list(p) for p in st.session_state.get(AVOID_PAIRS_KEY, [])]
+    if not a or not b or a == b:
+        st.session_state["avoid_pair_msg"] = "ちがう先生を2人選んでください。"
+        return
+    if any(set(p) == {a, b} for p in pairs):
+        st.session_state["avoid_pair_msg"] = f"{a}先生と{b}先生の組み合わせは、もう入っています。"
+        return
+    pairs.append([a, b])
+    st.session_state[AVOID_PAIRS_KEY] = pairs
+    st.session_state["avoid_pick_b"] = None
+
+
+def _avoid_pair_remove(i):
+    pairs = [list(p) for p in st.session_state.get(AVOID_PAIRS_KEY, [])]
+    if 0 <= i < len(pairs):
+        pairs.pop(i)
+    st.session_state[AVOID_PAIRS_KEY] = pairs
+
+
+def avoid_pairs_ui(names):
+    """
+    「🚫 同じ日に入れたくない先生の組み合わせ（任意）」：2人を選んで足すと、その2人が同じ日に当直（日直・宿直を問わず）に
+    入らないように、なるべく避ける（ほかで埋まらないときは入ることもある）。
+    """
+    pairs = [list(p) for p in st.session_state.get(AVOID_PAIRS_KEY, [])]
+    with st.container(key="avoid_pairs_box", border=True):
+        st.markdown("<div style='font-weight:800;color:#24405f;font-size:1.02rem'>🚫 同じ日に入れたくない先生の組み合わせ（任意）</div>"
+                    "<div style='font-size:.84rem;color:#5b6472;margin:2px 0 6px'>2人を選んで足すと、その2人が<b>同じ日に当直（日直・宿直を問わず）</b>に入らないように、"
+                    "なるべく避けます。ほかの先生で埋まらないときは、同じ日になることもあります。</div>", unsafe_allow_html=True)
+        c1, c2, c3 = st.columns([2, 2, 1.4], vertical_alignment="bottom")
+        c1.selectbox("先生", names, index=None, key="avoid_pick_a", placeholder="1人目を選ぶ")
+        c2.selectbox("先生", [n for n in names if n != st.session_state.get("avoid_pick_a")], index=None, key="avoid_pick_b",
+                     placeholder="2人目を選ぶ")
+        c3.button("➕ 組み合わせを足す", key="avoid_pair_add", on_click=_avoid_pair_add, use_container_width=True)
+        msg = st.session_state.pop("avoid_pair_msg", None)
+        if msg:
+            st.warning(msg)
+        if pairs:
+            for i, (a, b) in enumerate(pairs):
+                missing = [n for n in (a, b) if n not in names]
+                r1, r2 = st.columns([5, 1], vertical_alignment="center")
+                r1.markdown(
+                    "<div style='display:flex;align-items:center;gap:8px;font-size:.95rem'>"
+                    f"<span style='background:#fff;border:1.5px solid #c5ccd6;border-radius:999px;padding:1px 12px;font-weight:800;color:#24405f'>{html_escape(a)}</span>"
+                    "<span style='color:#c92a2a;font-weight:900'>⇔</span>"
+                    f"<span style='background:#fff;border:1.5px solid #c5ccd6;border-radius:999px;padding:1px 12px;font-weight:800;color:#24405f'>{html_escape(b)}</span>"
+                    "<span style='color:#5b6472;font-size:.82rem'>同じ日はなるべく避ける</span>"
+                    + (f"<span style='color:#b54708;font-size:.8rem'>（{html_escape('・'.join(missing))}先生は今の医師条件にいません）</span>" if missing else "")
+                    + "</div>", unsafe_allow_html=True)
+                r2.button("✕ 外す", key=f"avoid_pair_rm_{i}_{a}_{b}", on_click=_avoid_pair_remove, args=(i,), use_container_width=True)
+        else:
+            st.caption("まだ組み合わせはありません。")
+    return pairs
 
 
 def group_rules_ui(restored_state, year, month, staff_is_template=False):
@@ -10652,6 +10792,7 @@ with staff_box_cond:
             base_df[c] = base_df[c].apply(lambda x: "" if pd.isna(x) or str(x).lower() in ["nan", "none", "<na>"] else str(x))
 
     group_rules = group_rules_ui(restored_state, year, month, staff_is_template)   # 👥 グループの設定（任意）
+    avoid_box = st.container()   # 🚫 同じ日に入れたくない先生の組み合わせ（中身は医師条件の表を読んだあとで入れる）
 
     locked_uncount_switch(uncount_key, uncount_labels)   # 🎍 別途決定の日の当直を、月の回数に数えない（別途決定の日があるときだけ）
     staff_box_copy = st.container()   # 📋 条件をほかの先生に写す（表のすぐ上。中身は表を読んだあとで入れる）
@@ -10670,6 +10811,8 @@ with staff_box_cond:
         if not (create_bar_request or work_save_request):
             st.rerun()
     # 「➕ 先生を追加する」「➖ 先生を外す」（名前が変わったときの再表示のあとに出す。知らせが消えないように）
+    with avoid_box:
+        avoid_pairs = avoid_pairs_ui(_names_now)
     with staff_box_addrm:
         staff_add_remove_ui(staff_df, year, month, is_template=staff_is_template)
     if not staff_is_template:
@@ -11115,6 +11258,7 @@ work_snapshot = {
     "holidays": sorted(int(d) for d in custom_holidays),
     "locked": sorted(int(d) for d in locked_days),
     "uncount_locked": bool(uncount_locked),   # 別途決定の日の当直を、月の回数に数えない
+    "avoid_pairs": [list(p) for p in st.session_state.get(AVOID_PAIRS_KEY, [])],   # 🚫 同じ日に入れたくない先生の組み合わせ
     "next_special": bool(next_month_special_holiday),
     "multi": [[f"{d}日", s, int(c)] for (d, s), c in multi_slots_dict.items()],
     "fixed_csv": edited_fixed_df.to_csv(index=False),
@@ -11171,12 +11315,14 @@ if fixed_input_errors:
         create_bar_show("<div class='cb-res bad'>⚠ 確定当直の入力に誤りがあります。赤い表示を確認してください。</div>")
     st.stop()
 current_signature = (input_signature(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority), tuple(sorted(locked_days)),
-                     json.dumps(annual_balance, ensure_ascii=False, sort_keys=True), bool(uncount_locked))
+                     json.dumps(annual_balance, ensure_ascii=False, sort_keys=True), bool(uncount_locked),
+                     json.dumps(st.session_state.get(AVOID_PAIRS_KEY, []), ensure_ascii=False))
 # 🎲 実際に作って確かめる（「④ 当直の枠は足りそう？」の見通しのすぐ下）：医師条件の表を直しながら押せる。
 # 今の条件で作った当直案があれば、そこから計算を始める（条件を変えたあとなら、使わない）
 with probe_slot:
     probe_panel(lambda runs: probe_shortage_slots(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df,
                                                   next_month_special_holiday, locked_days, annual_balance, runs=runs, uncount_locked=uncount_locked,
+                                                  avoid_pairs=[tuple(p) for p in st.session_state.get(AVOID_PAIRS_KEY, [])],
                                                   current=st.session_state.get('generated_df') if st.session_state.get('generated_signature') == current_signature else None),
                 current_signature)
 if 'generated_df' in st.session_state and st.session_state.get('generated_signature') != current_signature:
@@ -11199,7 +11345,8 @@ if len(staff_df) > 0:
     if create_clicked:
         with st.spinner("当直案を計算中…（通常は最大60秒、不足枠の確認を含む場合は計算時間が最大75秒です）"):
             try:
-                df_result, success, error_reasons, past_worked_dates, future_worked_dates = generate_shift(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance=annual_balance, uncount_locked=uncount_locked)
+                df_result, success, error_reasons, past_worked_dates, future_worked_dates = generate_shift(year, month, staff_df_calc, custom_holidays, multi_slots_dict, fixed_df, next_month_special_holiday, shortage_priority, locked_days, annual_balance=annual_balance, uncount_locked=uncount_locked,
+                                                                 avoid_pairs=[tuple(p) for p in st.session_state.get(AVOID_PAIRS_KEY, [])])
 
                 if df_result is not None:
                     st.session_state['generated_signature'] = current_signature
