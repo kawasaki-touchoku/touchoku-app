@@ -4251,30 +4251,42 @@ def qr_svg(text, size_mm=38):
             f'shape-rendering="crispEdges"><rect width="{total}" height="{total}" fill="#fff"/><path d="{cells}" fill="#000"/></svg>')
 
 
+def wareki_date(d=None):
+    """日付を「令和8年12月18日」のような和暦にする（2019年5月1日以降）。"""
+    d = d or datetime.date.today()
+    return f"令和{d.year - 2018}年{d.month}月{d.day}日"
+
+
 def remote_qr_cards_html(cards):
     """
     先生ごとの専用URLを、A4・1人1枚の案内書類にした印刷用HTMLを作る。
-    ふつうの書類の体裁のまま、点線で三つ折りにできる（折り目に文字やQRコードがかからない配置）。
+    公文書に近い体裁（発行日・宛名・表題・本文・記・以上・発信者）のまま、点線で三つ折りにできる（折り目に文字やQRコードがかからない配置）。
     cards: [(先生, 専用URL)]
     """
     import html as _html
+    issued = wareki_date()
     pages = []
     for name, url in cards:
         n = _html.escape(name)
         pages.append(f"""
 <section class="sheet">
   <div class="panel p1">
-    <div class="to">{n} 先生</div>
-    <h1>当直NG日入力用URLのご案内</h1>
-    <p class="lead">毎月の当直表を作成するため、当直に入れない日（NG日）を、スマートフォンから入力していただくようお願いいたします。中のQRコード（またはURL）が、<b>{n} 先生専用</b>の入力ページです。</p>
+    <div class="head"><div class="to">{n} 先生</div><div class="date">{issued}</div></div>
+    <h1>当直不可日（NG日）入力用URLのご案内</h1>
+    <p class="lead">平素より当直業務にご協力いただき、誠にありがとうございます。</p>
+    <p class="lead">毎月の当直表を作成するにあたり、当直に入ることができない日（NG日）を、スマートフォンまたはPCからご入力いただきますようお願い申し上げます。
+    下記のQRコード（またはURL）が、<b>{n} 先生専用</b>の入力ページです。</p>
+    <div class="from">当直表作成担当</div>
   </div>
   <div class="fold"></div>
   <div class="panel p2">
+    <div class="ki">記</div>
     <div class="qrbox">
-      {qr_svg(url, size_mm=48)}
+      <div class="qrlabel">{n} 先生 専用入力ページ</div>
+      <div class="qrimg">{qr_svg(url, size_mm=46)}</div>
       <div class="qr-side">
         <div class="big">スマートフォンのカメラで<br>QRコードを読み取ってください</div>
-        <div class="small">QRコードにカメラを向けると、NG日の入力ページが開きます。</div>
+        <div class="pc">PCの場合は、下記のURLをブラウザで開いてください。</div>
         <div class="url-label">URL</div>
         <div class="url">{_html.escape(url)}</div>
       </div>
@@ -4282,26 +4294,27 @@ def remote_qr_cards_html(cards):
   </div>
   <div class="fold"></div>
   <div class="panel p3">
-    <h2>入力のしかた</h2>
+    <h2>一、入力方法</h2>
     <ol>
-      <li>QRコードを読み取り、入力ページを開きます。</li>
-      <li>入れない日の「日直」「宿直」のボタンを押して、NGにします。<br>
-          <span class="sub">休日は「日直」と「宿直」を別々に指定します。終日入れない日は両方押してください。</span></li>
-      <li>「NG日とコメントを保存する」を押し、「✅ 保存しました」と出れば完了です。</li>
+      <li>QRコードを読み取り（PCの場合は上記のURLを開き）、入力ページを開きます。</li>
+      <li>当直に入ることができない日の「日直」「宿直」のボタンを押し、NGにします。<br>
+          <span class="sub">休日は「日直」と「宿直」を別々に指定します。終日入ることができない日は、両方を押してください。</span></li>
+      <li>「NG日とコメントを保存する」を押し、「保存しました」と表示されれば完了です。</li>
     </ol>
-    <h2>ご注意</h2>
+    <h2>二、ご留意事項</h2>
     <ul>
-      <li><b>このURLは毎月同じです。</b>締め切りまでは何度でも修正でき、<b>最後に保存した内容</b>が採用されます。</li>
-      <li>英語の画面（Zzzz…）が出たら、青いボタン「Yes, get this app back up!」を押して1分ほどお待ちください。</li>
-      <li>このURLは<b>先生専用</b>です。他の方には渡さないでください。紛失した場合は担当者までご連絡ください。</li>
+      <li><b>本URLは毎月同じものをお使いいただけます。</b>締め切りまでは何度でも修正でき、<b>最後に保存した内容</b>が採用されます。</li>
+      <li>英語の画面（Zzzz…）が表示された場合は、青いボタン「Yes, get this app back up!」を押し、1分ほどお待ちください。</li>
+      <li>本URLは<b>{n} 先生専用</b>です。他の方には渡さないでください。紛失された場合は、担当者までご連絡ください。</li>
     </ul>
+    <div class="ijo">以上</div>
   </div>
 </section>""")
-    return f"""<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>当直NG日入力用URLのご案内</title>
+    return f"""<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>当直不可日（NG日）入力用URLのご案内</title>
 <style>
 @page {{ size: A4 portrait; margin: 0; }}
 * {{ box-sizing: border-box; }}
-body {{ margin: 0; font-family: "Hiragino Mincho ProN", "Yu Mincho", "MS Mincho", serif; color: #111; background: #e9edf2; }}
+body {{ margin: 0; font-family: "Hiragino Mincho ProN", "Yu Mincho", "MS Mincho", "Noto Serif CJK JP", serif; color: #111; background: #e9edf2; }}
 .bar {{ padding: 12px 16px; background: #eef3f8; border-bottom: 1px solid #cfd8e3; font-size: 14px; line-height: 1.6;
         font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", sans-serif; }}
 .bar button {{ font-size: 15px; padding: 8px 18px; margin-right: 12px; cursor: pointer; }}
@@ -4310,20 +4323,28 @@ body {{ margin: 0; font-family: "Hiragino Mincho ProN", "Yu Mincho", "MS Mincho"
 /* A4の縦297mmを3等分（99mm）。折り目の近くには何も置かない */
 .panel {{ height: 99mm; padding: 0 22mm; display: flex; flex-direction: column; justify-content: center; }}
 .fold {{ height: 0; border-top: 0.8px dashed #8a94a6; margin: 0 6mm; }}
-.p1 {{ justify-content: flex-start; padding-top: 16mm; }}
-.to {{ font-size: 15pt; border-bottom: 1px solid #111; align-self: flex-start; padding: 0 4mm 0.5mm 0; }}
-h1 {{ margin: 9mm 0 6mm; text-align: center; font-size: 17pt; font-weight: 700; letter-spacing: .05em; }}
-h2 {{ margin: 0 0 1.5mm; font-size: 12pt; font-weight: 700; border-left: 3px solid #111; padding-left: 2.5mm; line-height: 1.4; }}
-h2 + ol {{ margin-bottom: 4mm; }}
-.lead {{ margin: 0; text-indent: 1em; font-size: 11pt; line-height: 1.8; }}
-.qrbox {{ padding: 6mm 8mm; border: 1px solid #555; display: flex; align-items: center; gap: 9mm; }}
-.qr-side .big {{ font-size: 13pt; font-weight: 700; line-height: 1.6; }}
-.qr-side .small {{ margin-top: 2mm; font-size: 10pt; }}
-.url-label {{ margin-top: 3mm; font-size: 9pt; color: #444; }}
-.url {{ font-size: 8.5pt; word-break: break-all; font-family: monospace; color: #333; line-height: 1.4; }}
+.p1 {{ justify-content: flex-start; padding-top: 13mm; }}
+.head {{ display: flex; justify-content: space-between; align-items: flex-end; }}
+.to {{ font-size: 15pt; border-bottom: 1px solid #111; padding: 0 10mm 0.5mm 0; letter-spacing: .05em; }}
+.date {{ font-size: 10.5pt; }}
+h1 {{ margin: 7mm auto 5mm; text-align: center; font-size: 16pt; font-weight: 700; letter-spacing: .08em;
+      border-top: 2.4px double #111; border-bottom: 2.4px double #111; padding: 1.6mm 6mm; }}
+.lead {{ margin: 0; text-indent: 1em; font-size: 10.5pt; line-height: 1.85; }}
+.from {{ margin-top: 3mm; text-align: right; font-size: 10.5pt; letter-spacing: .1em; }}
+.ki {{ text-align: center; font-size: 12pt; letter-spacing: .3em; margin: -2mm 0 4mm; }}
+.qrbox {{ position: relative; padding: 7mm 9mm 6mm; border: 3px double #333; display: flex; align-items: center; gap: 9mm; }}
+.qrlabel {{ position: absolute; top: -3.2mm; left: 7mm; background: #fff; padding: 0 2.5mm; font-size: 10pt; font-weight: 700; letter-spacing: .05em; }}
+.qrimg {{ line-height: 0; }}
+.qr-side .big {{ font-size: 12.5pt; font-weight: 700; line-height: 1.7; }}
+.qr-side .pc {{ margin-top: 1.5mm; font-size: 10pt; }}
+.url-label {{ margin-top: 3mm; font-size: 9pt; color: #444; border-bottom: .6px solid #999; display: inline-block; }}
+.url {{ margin-top: 1mm; font-size: 8.5pt; word-break: break-all; font-family: monospace; color: #333; line-height: 1.4; }}
+h2 {{ margin: 0 0 1mm; font-size: 11pt; font-weight: 700; line-height: 1.5; letter-spacing: .05em; }}
+h2 + ol {{ margin-bottom: 3mm; }}
 ol, ul {{ margin: 0; padding-left: 7mm; }}
-li {{ margin: .4mm 0; }}
+li {{ margin: .3mm 0; }}
 .sub {{ font-size: 9pt; color: #444; }}
+.ijo {{ text-align: right; margin-top: 2mm; letter-spacing: .2em; }}
 @media print {{ body {{ background: #fff; }} .bar {{ display: none; }} .sheet {{ margin: 0; box-shadow: none; }} }}
 </style></head><body>
 <div class="bar"><button onclick="window.print()">🖨️ 印刷する</button>
