@@ -1871,7 +1871,12 @@ if len(staff_df) > 0:
             show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts, _gnotes, _gapnotes, _pvnote)
         _fit = matrix_fit_toggle()   # ⤢ 画面の幅に合わせる
         # 下の帯の「結果」で、医師別の当直一覧の表そのもの（色の説明の下）に飛べるよう、表のすぐ上に目印を置く
-        st.markdown(duty_matrix_html(matrix_days, matrix_rows, year, month, alert_limits, fit=_fit, anchor="sec-result-table"), unsafe_allow_html=True)
+        _avoid_groups = st.session_state.get(AVOID_PAIRS_KEY, [])
+        _avoid_html = avoid_groups_summary_html(matrix_days, matrix_rows, _avoid_groups, month)   # 🚫 同じ日に入れたくない組が分かれたかどうか
+        if _avoid_html:
+            st.markdown(_avoid_html, unsafe_allow_html=True)
+        st.markdown(duty_matrix_html(matrix_days, matrix_rows, year, month, alert_limits, fit=_fit, anchor="sec-result-table",
+                                     avoid_groups=_avoid_groups), unsafe_allow_html=True)
         try:
             # 上下の帯の赤いボタン（途中保存・当直案を作成）と見分けやすいよう、Excelらしい緑にする
             st.markdown("<style>.st-key-xlsx_download button{background:#1d6f42 !important;border:1px solid #1d6f42 !important;color:#fff !important;font-weight:700}"

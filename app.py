@@ -1903,7 +1903,60 @@ def group_diff_setting_ui():
                     unsafe_allow_html=True)
 
 
-def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=False, anchor=""):
+AVOID_GROUP_COLORS = ["#7048e8", "#1098ad", "#e8590c", "#2f9e44", "#4263eb", "#ae3ec9", "#0b7285", "#868e96"]   # 組ごとの色（組①, 組②, ...）
+
+
+def avoid_group_hits(days, rows, groups, month=None):
+    """
+    同じ日に入れたくない組ごとに、当直案の中で同じ日に2人以上入った日を調べる。
+    戻り値：[(組の番号, 色, メンバー, [(日の位置, 日の表示, [入った先生])])]（医師条件にいる先生が2人以上の組だけ）
+    """
+    names = {row['name'] for row in rows}
+    out = []
+    for gi, grp in enumerate(groups or ()):
+        members = [n for n in dict.fromkeys(grp) if n in names]
+        if len(members) < 2:
+            continue
+        # 組の記号は丸の中の数字（1, 2, 3…）。A・Bだと「A宿直」などと見分けにくいため
+        letter, color = str(gi + 1), AVOID_GROUP_COLORS[gi % len(AVOID_GROUP_COLORS)]
+        cells = {row['name']: row['cells'] for row in rows if row['name'] in members}
+        hits = []
+        for i, info in enumerate(days):
+            on = [n for n in members if i < len(cells[n]) and cells[n][i].get('type') == 'shift']
+            if len(on) >= 2:
+                hits.append((i, info.get('label') or (f"{month}/{info['day']}" if month else f"{info['day']}日"), on))
+        out.append((letter, color, members, hits))
+    return out
+
+
+def avoid_groups_summary_html(days, rows, groups, month=None):
+    """医師別の当直一覧の上：同じ日に入れたくない組が、うまく分かれたかどうかの一覧（組がないときは空）。"""
+    res = avoid_group_hits(days, rows, groups, month)
+    if not res:
+        return ""
+    ok_all = all(not hits for *_, hits in res)
+    items = []
+    for letter, color, members, hits in res:
+        tag = (f"<span style='display:inline-block;width:1.5em;height:1.5em;line-height:1.5em;text-align:center;background:{color};color:#fff;"
+               f"border-radius:50%;font-weight:900;font-size:.8rem;margin-right:6px'>{letter}</span>")
+        who = "・".join(html_escape(n) for n in members)
+        if hits:
+            when = "、".join(f"<b>{html_escape(str(lbl))}</b>（{html_escape('・'.join(on))}）" for _, lbl, on in hits)
+            items.append(f"<div style='margin:3px 0'>{tag}<span style='font-weight:700'>{who}</span>　"
+                         f"<span style='color:#c92a2a;font-weight:800'>⚠ 同じ日に2人以上：{len(hits)}日</span>　<span style='font-size:.85rem'>{when}</span></div>")
+        else:
+            items.append(f"<div style='margin:3px 0'>{tag}<span style='font-weight:700'>{who}</span>　"
+                         f"<span style='color:#2b8a3e;font-weight:800'>✅ 同じ日なし</span></div>")
+    head = ("✅ 同じ日に入れたくない組は、すべて分かれました" if ok_all else
+            "⚠ 同じ日に入れたくない組で、同じ日になったところがあります（ほかの先生で埋まらなかった日）")
+    border, bg = ("#8ce99a", "#ebfbee") if ok_all else ("#ffa8a8", "#fff5f5")
+    return (f"<div style='border:2px solid {border};background:{bg};border-radius:12px;padding:8px 14px;margin:6px 0 10px'>"
+            f"<div style='font-weight:900;color:#24405f;margin-bottom:4px'>🚫 {head}</div>{''.join(items)}"
+            "<div style='font-size:.78rem;color:#5b6472;margin-top:4px'>下の表では、組の先生の名前に組の番号（色つきの丸）が付きます。"
+            "同じ日になった当直のマスは、組の色の太い点線で囲みます。</div></div>")
+
+
+def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=False, anchor="", avoid_groups=None):
     # ng_only：NG日だけを見せる表（閲覧用の画面）。回数の列・メモの列を作らない
     def head_color(info):
         return MATRIX_HOLIDAY_HEAD if info['kind'] == 'holiday' else (MATRIX_SATURDAY_HEAD if info['kind'] == 'saturday' else '#243247')
@@ -2012,6 +2065,7 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
 .dm-extnote{font-size:12px;color:#5b6472;margin:-4px 0 8px}
 .dm th.unch{background:#fff1dc;color:#8a4b08;font-size:10.5px;line-height:1.15;min-width:40px}
 .dm td.uncc{background:#fff8ee;color:#a05a00;font-weight:800;font-size:12px}
+.dm .avtag{display:inline-block;margin-left:3px;width:15px;height:15px;border-radius:50%;color:#fff;font-size:10px;font-weight:900;line-height:15px;text-align:center;vertical-align:middle}
 /* 未提出の先生の行（先生用のURLの画面のNG日だけの表） */
 .dm tr.nosub td{background-color:#eef0f3 !important}.dm tr.nosub td.nm{color:#8a94a6}
 .dm .nstag{display:inline-block;margin-left:4px;padding:0 5px;border-radius:999px;background:#fff;border:1px solid #c5ccd6;color:#6a7686;font-size:10px;font-weight:700;vertical-align:middle}
@@ -2053,6 +2107,16 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
                    f'{f"<small class=pvs>{pv_word}分なし</small>" if pv_n else ""}</th>' if show_gap else '')
                 + ('<th class="sum gdh" title="同じグループ（3人以上）の合計の回数の中央値との差">👥グループ<br>内の差</th>' if show_gd else '') + '</tr>')
 
+    # 同じ日に入れたくない組：名前の横の記号と、同じ日になった当直のマス
+    av_tags, av_hits, av_days = {}, {}, set()
+    if avoid_groups and not ng_only:
+        for letter, color, members, hits in avoid_group_hits(days, rows, avoid_groups):
+            for n in members:
+                av_tags.setdefault(n, []).append((letter, color))
+            for i, _, on in hits:
+                av_days.add(i)
+                for n in on:
+                    av_hits[(n, i)] = (letter, color)
     body = []
     # 日ごとのNG人数（翌日PM dutyを含む）。多い日ほど濃い色にする
     n_doctors = max(len(rows), 1)
@@ -2085,9 +2149,10 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
         if row.get('nosub'):
             gsep = f' class="nosub{" gsep" if gsep else ""}"'   # 未提出の先生（先生用のURLの画面）：行を灰色にする
         nstag = '<span class="nstag">未提出</span>' if row.get('nosub') else ''
-        tr = [f'<tr{gsep}><td class="nm"{gst}{nm_title}>{html_escape(row["name"])}{nstag}</td>{gtd}'
+        avtag = ''.join(f'<span class="avtag" style="background:{c}" title="同じ日に入れたくない組{lt}">{lt}</span>' for lt, c in av_tags.get(row["name"], []))
+        tr = [f'<tr{gsep}><td class="nm"{gst}{nm_title}>{html_escape(row["name"])}{avtag}{nstag}</td>{gtd}'
               + (f'<td class="pmcol">{html_escape(row["pm_duty"])}</td>' if side else '') + (memo_cell_html(row, tip_up) if memo_on else '')]
-        for info, cell in zip(days, row['cells']):
+        for di, (info, cell) in enumerate(zip(days, row['cells'])):
             col = f'c{info["day"]}'   # 列（日付）ごとの印。カーソルを合わせた列を色付けするのに使う
             gap_class = ' gap' if cell.get('gap') else ''
             td_class = f' class="{col} hol{gap_class}"' if info['holiday'] else f' class="{col}{gap_class}"'
@@ -2101,7 +2166,11 @@ def duty_matrix_html(days, rows, year, month, alerts=None, fit=False, ng_only=Fa
                     w0 = 3 if cell.get('gapalert') else 0
                     frames += [f'inset 0 0 0 {w0 + 3}px {MATRIX_WISH_FRAME}', f'inset 0 0 0 {w0 + 4}px #ffffff']
                 wish_css = f"box-shadow:{','.join(frames)};" if frames else ''
-                tr.append(f'<td class="{col}"><div class="cell" style="background:{bg};color:{fg};{wish_css}">'
+                av = av_hits.get((row['name'], di))
+                if av:   # 同じ日に入れたくない組の2人以上が同じ日：組の色の太い点線で囲む
+                    wish_css += f"outline:3px dashed {av[1]};outline-offset:-3px;"
+                tr.append(f'<td class="{col}"><div class="cell" style="background:{bg};color:{fg};{wish_css}"'
+                          + (f' title="同じ日に入れたくない組{av[0]}の先生が、この日に2人以上入っています"' if av else '') + '>'
                           f'<span class="lf">{slot_label(cell["text"], "<br>")}</span><span class="sf">{short_slot_label(cell["text"])}</span></div></td>')
             elif cell['type'] == 'ng':
                 pm_class = ' pm' if cell.get('pm') else ''
@@ -8574,8 +8643,12 @@ def avoid_pairs_ui(names):
             for i, grp in enumerate(pairs):
                 missing = [n for n in grp if n not in names]
                 r1, r2 = st.columns([5, 1], vertical_alignment="center")
+                mark, mcol = str(i + 1), AVOID_GROUP_COLORS[i % len(AVOID_GROUP_COLORS)]
                 r1.markdown(
                     "<div style='display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:.95rem'>"
+                    f"<span style='background:{mcol};color:#fff;border-radius:50%;font-weight:900;width:1.6em;height:1.6em;line-height:1.6em;"
+                    f"text-align:center;display:inline-block;margin-right:2px' "
+                    f"title='医師別の当直一覧では、この記号で表示します'>{mark}</span>"
                     + "<span style='color:#c92a2a;font-weight:900'>・</span>".join(f"<span style='{chip}'>{html_escape(n)}</span>" for n in grp)
                     + f"<span style='color:#5b6472;font-size:.82rem;margin-left:4px'>{'同じ日はなるべく避ける' if len(grp) == 2 else 'この中で、同じ日は2人以上にしない（なるべく）'}</span>"
                     + (f"<span style='color:#b54708;font-size:.8rem'>（{html_escape('・'.join(missing))}先生は今の医師条件にいません）</span>" if missing else "")
@@ -11455,7 +11528,12 @@ if len(staff_df) > 0:
             show_schedule_notice(st.session_state['generated_df'], st.session_state.get('generated_warnings', []), _alerts, _gnotes, _gapnotes, _pvnote)
         _fit = matrix_fit_toggle()   # ⤢ 画面の幅に合わせる
         # 下の帯の「結果」で、医師別の当直一覧の表そのもの（色の説明の下）に飛べるよう、表のすぐ上に目印を置く
-        st.markdown(duty_matrix_html(matrix_days, matrix_rows, year, month, alert_limits, fit=_fit, anchor="sec-result-table"), unsafe_allow_html=True)
+        _avoid_groups = st.session_state.get(AVOID_PAIRS_KEY, [])
+        _avoid_html = avoid_groups_summary_html(matrix_days, matrix_rows, _avoid_groups, month)   # 🚫 同じ日に入れたくない組が分かれたかどうか
+        if _avoid_html:
+            st.markdown(_avoid_html, unsafe_allow_html=True)
+        st.markdown(duty_matrix_html(matrix_days, matrix_rows, year, month, alert_limits, fit=_fit, anchor="sec-result-table",
+                                     avoid_groups=_avoid_groups), unsafe_allow_html=True)
         try:
             # 上下の帯の赤いボタン（途中保存・当直案を作成）と見分けやすいよう、Excelらしい緑にする
             st.markdown("<style>.st-key-xlsx_download button{background:#1d6f42 !important;border:1px solid #1d6f42 !important;color:#fff !important;font-weight:700}"
