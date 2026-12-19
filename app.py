@@ -5289,17 +5289,49 @@ def _slot_cap_clear_all(base):
     _staff_apply_new_table(df, year, month, None)
 
 
+COND_LAYOUT_CSS = """<style>
+.cond-band{display:flex;align-items:center;gap:10px;margin:18px 0 4px}
+.cond-band .b{background:#1e3a5f;color:#fff;font-weight:800;border-radius:6px;padding:1px 10px;font-size:.85rem}
+.cond-band .t{font-weight:800;font-size:1.08rem;color:#1e3a5f}
+.cond-band .s{color:#6a7686;font-size:.8rem}
+.cond-band::after{content:"";flex:1;border-bottom:1px solid #d5dde8}
+.st-key-cond_b_card{border:2px solid #c9d6e8;border-radius:14px;padding:12px 16px;background:#fbfcfe}
+[class*="st-key-cond_more_"] button{min-height:0;padding:1px 10px;border:1px solid #a5c8f0;background:#f3f8ff;color:#1c7ed6;border-radius:8px}
+[class*="st-key-cond_more_"] button p{font-size:.78rem;color:#1c7ed6;font-weight:700}
+</style>"""
+
+
+def cond_band(letter, title, sub=""):
+    """③ 医師条件を調整する：まとまりの見出し（A 全体の決まり／B 先生ごとの条件）。"""
+    st.markdown(COND_LAYOUT_CSS + f"<div class='cond-band'><span class='b'>{letter}</span><span class='t'>{title}</span>"
+                f"<span class='s'>{sub}</span></div>", unsafe_allow_html=True)
+
+
+def cond_title_row(title_html, help_md, key, desc_html=""):
+    """③の枠の見出し：左に見出し（と1行の説明）、右に「？ くわしく」（押すと、くわしい説明が開く）。"""
+    c1, c2 = st.columns([8, 1.4], vertical_alignment="center")
+    c1.markdown(title_html + desc_html, unsafe_allow_html=True)
+    with c2:
+        with st.popover("？ くわしく", use_container_width=True, key=f"cond_more_{key}"):
+            st.markdown(help_md)
+
+
 def slot_cap_switch(base, locked=False):
     """③の表の下の、紫の枠の「枠ごとの上限の列も出す」スイッチ。値が入っているあいだは、列を隠せないので押せない。"""
     with st.container(key="slot_cap_box"):
         st.markdown("<style>.st-key-slot_cap_box{border:2px solid #7a5cc4;background:#f6f2fd;border-radius:10px;padding:8px 14px 4px;margin:6px 0}"
                     ".st-key-slot_cap_box p{color:#4f3a8c}</style>", unsafe_allow_html=True)
-        st.toggle(f"🟪 {SLOT_CAP_LABEL}の列も出す", key=SLOT_CAP_SHOW_KEY, disabled=locked,
-                  on_change=_slot_cap_switch_changed, args=(base,))
-        st.caption("通常はなくても大丈夫なことが多いです（担当する枠はグループの設定で決めます）。"
-                   "空欄のときは、1つの枠はできるだけ月3回までにします（ほかの先生で埋まらないときだけ4回以上も担当します）。"
-                   "また、月に何回か入る先生は、なるべく別々の枠（例：A宿直とB宿直、A日直と外来日直）に分かれるようにします（多め希望などのほうが先です）。"
-                   "先生ごとに、各枠の上限をより個別に決めたいとき（例：外来宿直は月1回まで）に使ってください。")
+        t1, t2 = st.columns([8, 1.4], vertical_alignment="center")
+        with t1:
+            st.toggle(f"🟪 {SLOT_CAP_LABEL}の列も出す", key=SLOT_CAP_SHOW_KEY, disabled=locked,
+                      on_change=_slot_cap_switch_changed, args=(base,))
+        with t2:
+            with st.popover("？ くわしく", use_container_width=True, key="cond_more_slotcap"):
+                st.markdown("通常はなくても大丈夫なことが多いです（担当する枠はグループの設定で決めます）。\n\n"
+                            "空欄のときは、1つの枠はできるだけ月3回までにします（ほかの先生で埋まらないときだけ4回以上も担当します）。"
+                            "また、月に何回か入る先生は、なるべく別々の枠（例：A宿直とB宿直、A日直と外来日直）に分かれるようにします（多め希望などのほうが先です）。\n\n"
+                            "先生ごとに、各枠の上限をより個別に決めたいとき（例：外来宿直は月1回まで）に使ってください。")
+        st.caption("ふだんは空欄で大丈夫です。先生ごとに枠の上限を決めたいとき（例：外来宿直は月1回まで）に使います。")
         if locked:
             # 値が入っているあいだだけ：人数と、全員分を1回で空欄にするボタン（表の上のほうの行に残った値も消せる）
             n = len({n for n, _, _ in slot_cap_values(base)})
@@ -5325,9 +5357,9 @@ def staff_table(df, editable, show_ng=False, max_height=300, ng_width=None, comm
     show_caps = bool(st.session_state.get(SLOT_CAP_SHOW_KEY)) or bool(cap_values)
     hidden_caps = [] if show_caps else slot_cap_columns(df.columns)
     if editable and cap_values:
-        shown = "、".join(f"{html_escape(n)}：{html_escape(l)} {html_escape(v)}" for n, l, v in cap_values[:6]) + ("…" if len(cap_values) > 6 else "")
-        st.markdown("<div style='background:#fff8e6;border:1.5px solid #f0b46a;border-radius:10px;padding:8px 14px;margin:0 0 8px;color:#7a4a0a'>"
-                    f"⚠ 枠ごとの上限に値が入っている先生がいるので、列を出しています（{shown}）。不要なら空欄にしてください。</div>",
+        n_cap = len({n for n, _, _ in cap_values})
+        st.markdown("<div style='background:#fff8e6;border:1px solid #f0c27a;border-radius:8px;padding:5px 12px;margin:2px 0 8px;color:#7a4a0a;font-size:.88rem'>"
+                    f"⚠ 枠ごとの上限が入っている先生が <b>{n_cap}名</b> いるので、表の右に上限の列を出しています（表の下の紫の枠で空欄にできます）。</div>",
                     unsafe_allow_html=True)
     if comments is not None:
         df = with_comment_column(df, comments, as_index=editable)
@@ -8705,10 +8737,11 @@ def avoid_pairs_ui(names):
                 "padding:12px 16px 12px;box-shadow:0 2px 8px rgba(112,72,232,.15)}"
                 ".st-key-avoid_pairs_box [data-testid='stButton'] button[kind='secondary']{background:#fff}</style>", unsafe_allow_html=True)
     with st.container(key="avoid_pairs_box", border=True):
-        st.markdown("<div style='font-weight:900;color:#5f3dc4;font-size:1.12rem'>🚫 同じ日に入れたくない先生の組（任意）</div>"
-                    "<div style='font-size:.84rem;color:#5b6472;margin:2px 0 6px'>先生を2人以上選んで組を足すと、その組の中で"
-                    "<b>同じ日に当直（日直・宿直を問わず）に2人以上が入らない</b>ように、なるべく避けます。"
-                    "ほかの先生で埋まらないときは、同じ日になることもあります。</div>", unsafe_allow_html=True)
+        cond_title_row("<div style='font-weight:900;color:#5f3dc4;font-size:1.12rem'>🚫 同じ日に入れたくない先生の組（任意）</div>",
+                       "先生を2人以上選んで組を足すと、その組の中で**同じ日に当直（日直・宿直を問わず）に2人以上が入らない**ように、なるべく避けます。\n\n"
+                       "ほかの先生で埋まらないときは、同じ日になることもあります。うまく避けられたかどうかは、医師別の当直一覧の上に出ます"
+                       "（組の番号の丸い印で、どの先生がどの組か分かります）。",
+                       "avoid", "<div style='font-size:.84rem;color:#5f3dc4;margin:2px 0 4px'>組にした先生が、同じ日に2人以上入らないように、なるべく避けます。</div>")
         c1, c2 = st.columns([4, 1.4], vertical_alignment="bottom")
         c1.multiselect("先生（2人以上）", names, key="avoid_pick_set", placeholder="組にする先生を選ぶ（何人でも）")
         c2.button("➕ 組を足す", key="avoid_pair_add", on_click=_avoid_pair_add, use_container_width=True)
@@ -8754,10 +8787,16 @@ def group_rules_ui(restored_state, year, month, staff_is_template=False):
     view = pd.DataFrame([[b["_id"], b["name"]] + [b[s] for s in slots] + [b.get(DOC_GROUP_LEVEL, DOC_GROUP_LEVEL_OFF), b.get(DOC_GROUP_MEMO, "")] for b in base],
                         columns=["_id", "グループ名"] + slots + [DOC_GROUP_LEVEL, DOC_GROUP_MEMO])
     with st.container(key="group_rules_box", border=True):
-        st.markdown("<div style='font-weight:800;color:#24405f;font-size:1.02rem'>👥 グループの設定（任意）</div>", unsafe_allow_html=True)
-        st.caption("同じ扱いにしたい先生をグループにまとめ、グループごとに担当する枠を決めます。**グループ名はマスをダブルクリックして変えられます**"
-                   "（変えると、そのグループの先生の「グループ」の列も自動で変わります）。先生のグループは、下の表の「グループ」の列で選びます（空欄の先生には、グループの決まりを使いません）。"
-                   "グループは表の下の「＋」で足せます（いくつでも）。いらないグループは、行を選んで消せます。")
+        cond_title_row("<div style='font-weight:800;color:#1f4fa8;font-size:1.05rem'>👥 グループの設定（任意）</div>",
+                       "同じ扱いにしたい先生をグループにまとめ、グループごとに担当する枠を決めます。\n\n"
+                       "- **グループ名はマスをダブルクリックして変えられます**（変えると、そのグループの先生の「グループ」の列も自動で変わります）。\n"
+                       "- 先生のグループは、下の表の「グループ」の列で選びます（空欄の先生には、グループの決まりを使いません）。\n"
+                       "- グループは表の下の「＋」で足せます（いくつでも）。いらないグループは、行を選んで消せます。\n"
+                       "- ◯：担当する　△：できるだけ担当しない（ほかの先生で埋まらないときだけ担当する）　×：担当しない（ただし、確定当直で決めた分は×でも担当します）\n"
+                       f"- {DOC_GROUP_LEVEL}：枠に余裕があるとき、グループごとに回数を ⬆⬆ 多め〜⬇⬇ 少なめ にします（ふつうに比べて 多め 約1.25倍・やや多め 約1.1倍・"
+                       "やや少なめ 約0.9倍・少なめ 約0.75倍）。月下限〜月上限は必ず守ります。対象外のグループは差をつけません。",
+                       "group", "<div style='font-size:.84rem;color:#6a7686;margin:2px 0 4px'>先生をグループにまとめ、グループごとに担当する枠を決めます。"
+                       "先生のグループは、下の表の「グループ」の列で選びます。</div>")
         for msg in st.session_state.pop("group_rules_notes", []):
             st.warning(msg)
         # グループ名の列は、医師条件の表の名前の列と同じく左に固定する（横にスクロールしても見える。見出しの行は上に固定される）
@@ -8776,9 +8815,7 @@ def group_rules_ui(restored_state, year, month, staff_is_template=False):
         cur = st.data_editor(view, hide_index=True, use_container_width=False, num_rows="dynamic", column_config=config,
                              column_order=["グループ名"] + slots + [DOC_GROUP_LEVEL, DOC_GROUP_MEMO],   # 見えない番号（_id）は出さない
                              key=f"group_rules_editor_{st.session_state.get('group_rules_gen', 0)}")
-        st.caption("◯：担当する　△：できるだけ担当しない（ほかの先生で埋まらないときだけ担当する）　×：担当しない（ただし、確定当直で決めた分は×でも担当します）")
-        st.caption(f"{DOC_GROUP_LEVEL}：枠に余裕があるとき、グループごとに回数を ⬆⬆ 多め〜⬇⬇ 少なめ にします（ふつうに比べて 多め 約1.25倍・やや多め 約1.1倍・"
-                   "やや少なめ 約0.9倍・少なめ 約0.75倍）。月下限〜月上限は必ず守ります。対象外のグループは差をつけません。")
+        st.caption("◯ 担当する　△ できるだけ担当しない　× 担当しない（確定当直は×でも担当）")
 
     old_name = {b["_id"]: b["name"] for b in base}
     all_names = set(old_name.values())
@@ -10231,13 +10268,18 @@ def manual_page():
                         "入れない日の「日直」「宿直」を押してNGにし、最後に<b>「NG日・コメントを反映する」</b>を押します。",
                         "専用URLで集める場合は、ここで受付・取り込みを行います（左の目次の「NG日の集め方」）。"])
             + _ug_step(3, "医師条件を調整する", "",
-                       ["当直案の枠ができるだけ埋まるように、この表で回数・上限・勤務間隔・希望日などを直します（①の表は見るだけ。直すのは③の表）。",
-                        "表は横にスクロールできます。列名にカーソルを合わせると、その列の説明が出ます。",
-                        "<b>グループ</b>：表の上の「👥 グループの設定」で、グループごとに担当する枠（◯担当する・△できるだけ担当しない・×担当しない）を決め、表の「グループ」の列で先生のグループを選びます。"
+                       ["当直案の枠ができるだけ埋まるように、③の表で回数・上限・勤務間隔・希望日などを直します（①の表は見るだけ。直すのは③の表）。",
+                        "③は<b>A 全体の決まり</b>（グループの設定・同じ日に入れたくない先生の組）と、<b>B 先生ごとの条件</b>（条件を写すボタン・医師条件の表・枠ごとの上限・備考の全文・基本の医師条件）の2つに分かれています。",
+                        "入力例・回数や勤務間隔の数え方・希望優先度の説明は、いちばん上の<b>「📘 入力のしかた」</b>を開くと、タブで切り替えて見られます。それぞれの枠の右の<b>「？ くわしく」</b>を押すと、くわしい説明が出ます。",
+                        "<b>A：グループの設定</b>：グループごとに担当する枠（◯担当する・△できるだけ担当しない・×担当しない）を決め、Bの表の「グループ」の列で先生のグループを選びます。"
                         "「回数（余裕があるとき）」で、枠に余裕がある月に、グループごとに回数を多め・少なめにできます（対象外のグループは差をつけません）。",
-                        "<b>多め希望</b>：「病棟/外来 多め」「宿直/日直 多め」「平日/休日 多め」で、多めに入れたい種類を選べます（月の回数は増えず、種類の割合を寄せるだけ）。希望日（優先度1）や「休日を一部の先生に偏らせない」より先に効きます。休日上限・NG日などの決まりは守ります。",
-                        "灰色の列（💬 先生からのコメント・📊 年間（1か月あたり））は見るだけで、直せません。",
-                        "<b>枠ごとの上限（A宿・B宿・外宿・A日・B日・外日）</b>の列は、ふだんは出しません（担当する枠はグループで決めます）。空欄のときは、1つの枠はできるだけ月3回までにします。各枠の上限を先生ごとに個別に決めたいときは、表の下の紫のスイッチで出します。値が入っている先生がいると、自動で出して黄色で知らせます。いらないときは、紫の枠の「🧹 枠ごとの上限を全員分空欄にする」で全員分を一度に消せます。",
+                        "<b>A：同じ日に入れたくない先生の組</b>：先生を2人以上選んで「➕ 組を足す」を押すと、その組の先生が同じ日に2人以上入らないように、なるべく避けます。うまく避けられたかは、医師別の当直一覧の上に出ます。",
+                        "<b>B：📋 条件をほかの先生に写す</b>：できあがった先生の条件（回数・上限・間隔など）を、ほかの先生にまとめて写せます（名前・NG日・希望日は写しません）。",
+                        "<b>B：医師条件の表</b>：横にスクロールできます。列名にカーソルを合わせると、その列の説明が出ます。灰色の列（💬 先生からのコメント・📊 年間（1か月あたり））は見るだけで、直せません。",
+                        "<b>多め希望</b>：表の「病棟/外来 多め」「宿直/日直 多め」「平日/休日 多め」で、多めに入れたい種類を選べます（月の回数は増えず、種類の割合を寄せるだけ）。希望日（優先度1）や「休日を一部の先生に偏らせない」より先に効きます。休日上限・NG日などの決まりは守ります。",
+                        "<b>枠ごとの上限（A宿・B宿・外宿・A日・B日・外日）</b>の列は、ふだんは出しません（担当する枠はグループで決めます）。空欄のときは、1つの枠はできるだけ月3回までにします。各枠の上限を先生ごとに個別に決めたいときは、表の下の紫のスイッチで出します。値が入っている先生がいると、自動で出して表の上に黄色の1行で知らせます。いらないときは、紫の枠の「🧹 枠ごとの上限を全員分空欄にする」で全員分を一度に消せます。",
+                        "別途決定の日があるときは、表の上に「別途決定の日の当直を数えない」スイッチが出ます（最初からオンです）。",
+                        "ふつうの月の医師条件ができたら、Bの枠のいちばん下の<b>「⭐ 今の医師条件を基本として登録する」</b>（通常版）で登録しておくと、翌月から呼び出せます（翌日PM dutyも一緒に残ります）。",
                         "グループ内でほかの先生と違う設定（休日上限・勤務間隔・枠ごとの上限）があると、表の下に黄色の欄で知らせます。わざとならそのままで大丈夫です。"])
             + _ug_step(4, "当直の枠は足りそう？（目安）", "", ["赤い棒（足りない枠）がないかを確認します。条件を直すと、すぐに変わります。"])
             + _ug_band("📊 年間の当直回数", tag="任意")
@@ -10876,7 +10918,9 @@ with staff_box_roster:
                 (st.success if _co_msg[0] == "success" else st.error)(_co_msg[1])
 with staff_box_cond:
     step_header(3, "医師条件を調整する", "当直案の枠ができるだけ埋まるように、ここで医師条件を直します（直すと①の表示も同じ内容になります）", anchor="sec-cond")
-    with st.expander("入力例：曜日・希望日・備考", expanded=False):
+    _help_box = st.expander("📘 入力のしかた（入力例・回数の数え方・希望優先度）", expanded=False)
+    _help_t1, _help_t2, _help_t3 = _help_box.tabs(["入力例：曜日・希望日・備考", "回数・勤務間隔の数え方", "希望優先度：通常と100以上"])
+    with _help_t1:
         st.markdown("""
 | 項目 | 入力方法・意味 |
 | --- | --- |
@@ -10888,7 +10932,7 @@ with staff_box_cond:
 曜日にかかわらず勤務できない日は、上の「② NG日を入れる」のカレンダーでNGにします。
 平日は「宿直」のボタン、休日は「日直」「宿直」のボタンを押してNGにします（休日に終日入れない場合は両方押します）。
     """)
-    with st.expander("回数・勤務間隔の数え方", expanded=False):
+    with _help_t2:
         st.markdown("""
 | 項目 | 意味・入力例 |
 | --- | --- |
@@ -10904,7 +10948,7 @@ with staff_box_cond:
 月下限は、月上限以下に設定してください。
 確定当直や希望優先度100以上の希望がある場合は、上限を超えることがあります。ほかの勤務は確定当直から「宿⇔宿 間隔下限」（日直がからむ組み合わせは「宿⇔日・日⇔日 間隔下限」）以上あけて入れ、確定当直同士が近すぎる場合は注意を表示します。
     """)
-    with st.expander("希望優先度：通常の希望と、100以上の特別な設定", expanded=False):
+    with _help_t3:
         st.markdown("""
 - **通常は「1」**を使用します。1〜99は、数字が大きいほど希望を優先しますが、NG日・回数上限・勤務間隔などの範囲内で割り当てます。
 - **100以上は、その先生の希望日すべてを確定当直と同じ扱いにする設定**です。「できれば入りたい」という用途には使わないでください。
@@ -11016,12 +11060,16 @@ with staff_box_cond:
         if c in base_df.columns:
             base_df[c] = base_df[c].apply(lambda x: "" if pd.isna(x) or str(x).lower() in ["nan", "none", "<na>"] else str(x))
 
+    cond_band("A", "全体の決まり", "任意・ふだんは変えなくてOK")
     group_rules = group_rules_ui(restored_state, year, month, staff_is_template)   # 👥 グループの設定（任意）
     avoid_box = st.container()   # 🚫 同じ日に入れたくない先生の組み合わせ（中身は医師条件の表を読んだあとで入れる）
 
-    locked_uncount_switch(uncount_key, uncount_labels)   # 🎍 別途決定の日の当直を、月の回数に数えない（別途決定の日があるときだけ）
-    staff_box_copy = st.container()   # 📋 条件をほかの先生に写す（表のすぐ上。中身は表を読んだあとで入れる）
-    edited_df = staff_table(base_df, editable=True, comments=imported_comments(year, month))   # 先生からのコメントは見るだけで出す
+    cond_band("B", "先生ごとの条件", "ここがメインの表です")
+    cond_b_card = st.container(key="cond_b_card")   # 条件を写す・表・枠ごとの上限・備考の全文・基本の医師条件を1つの枠に
+    with cond_b_card:
+        locked_uncount_switch(uncount_key, uncount_labels)   # 🎍 別途決定の日の当直を、月の回数に数えない（別途決定の日があるときだけ）
+        staff_box_copy = st.container()   # 📋 条件をほかの先生に写す（表のすぐ上。中身は表を読んだあとで入れる）
+        edited_df = staff_table(base_df, editable=True, comments=imported_comments(year, month))   # 先生からのコメントは見るだけで出す
 
     staff_df = edited_df.reset_index()
     # 先生の追加・外すは、この表（今の画面の内容）をもとに行う
@@ -11051,11 +11099,13 @@ with staff_box_cond:
     _notes = [(clean_text(r.get("先生の名前", "")), "　".join(clean_text(r.get(c, "")) for c in _note_cols if clean_text(r.get(c, ""))))
               for _, r in staff_df.iterrows()]
     _notes = [(n, t) for n, t in _notes if n and t]
-    if _notes:
-        with st.expander(f"📝 備考の全文を見る（{len(_notes)}名）", expanded=False):
-            # st.table は長い文章を折り返して全部表示する
-            st.table(pd.DataFrame(_notes, columns=["先生の名前", "備考"]).set_index("先生の名前"))
-    base_state_ui(year, month)   # ⭐ 基本の医師条件（ふつうの月の医師条件を登録しておく）
+    with cond_b_card:
+        if _notes:
+            with st.expander(f"📝 備考の全文を見る（{len(_notes)}名）", expanded=False):
+                # st.table は長い文章を折り返して全部表示する
+                st.table(pd.DataFrame(_notes, columns=["先生の名前", "備考"]).set_index("先生の名前"))
+    with cond_b_card:
+        base_state_ui(year, month)   # ⭐ 基本の医師条件（ふつうの月の医師条件を登録しておく）
     staff_df, staff_input_errors = validate_staff_inputs(staff_df, year, month)
     staff_df_calc = apply_group_rules(staff_df, group_rules)   # 計算用：グループの×の枠は上限0、△の枠は「できれば入れない」
     group_orphan_notice(staff_df, group_rules)   # 消したグループに入っている先生がいれば知らせる

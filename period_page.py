@@ -1080,7 +1080,9 @@ with staff_box_roster:
                 (st.success if _co_msg[0] == "success" else st.error)(_co_msg[1])
 with staff_box_cond:
     step_header(3, "医師条件を調整する", "当直案の枠ができるだけ埋まるように、ここで医師条件を直します（直すと①の表示も同じ内容になります）", anchor="sec-cond")
-    with st.expander("入力例：曜日・希望日・備考", expanded=False):
+    _help_box = st.expander("📘 入力のしかた（入力例・回数の数え方・希望優先度）", expanded=False)
+    _help_t1, _help_t2, _help_t3 = _help_box.tabs(["入力例：曜日・希望日・備考", "回数・勤務間隔の数え方", "希望優先度：通常と100以上"])
+    with _help_t1:
         st.markdown("""
 | 項目 | 入力方法・意味 |
 | --- | --- |
@@ -1092,7 +1094,7 @@ with staff_box_cond:
 曜日にかかわらず勤務できない日は、上の「② NG日を入れる」のカレンダーでNGにします。
 平日は「宿直」のボタン、休日は「日直」「宿直」のボタンを押してNGにします（休日に終日入れない場合は両方押します）。
     """)
-    with st.expander("回数・勤務間隔の数え方", expanded=False):
+    with _help_t2:
         st.markdown("""
 | 項目 | 意味・入力例 |
 | --- | --- |
@@ -1108,7 +1110,7 @@ with staff_box_cond:
 月下限は、月上限以下に設定してください。
 確定当直や希望優先度100以上の希望がある場合は、上限を超えることがあります。ほかの勤務は確定当直から「宿⇔宿 間隔下限」（日直がからむ組み合わせは「宿⇔日・日⇔日 間隔下限」）以上あけて入れ、確定当直同士が近すぎる場合は注意を表示します。
     """)
-    with st.expander("希望優先度：通常の希望と、100以上の特別な設定", expanded=False):
+    with _help_t3:
         st.markdown("""
 - **通常は「1」**を使用します。1〜99は、数字が大きいほど希望を優先しますが、NG日・回数上限・勤務間隔などの範囲内で割り当てます。
 - **100以上は、その先生の希望日すべてを確定当直と同じ扱いにする設定**です。「できれば入りたい」という用途には使わないでください。
@@ -1220,12 +1222,16 @@ with staff_box_cond:
         if c in base_df.columns:
             base_df[c] = base_df[c].apply(lambda x: "" if pd.isna(x) or str(x).lower() in ["nan", "none", "<na>"] else str(x))
 
+    cond_band("A", "全体の決まり", "任意・ふだんは変えなくてOK")
     group_rules = group_rules_ui(restored_state, year, month, staff_is_template)   # 👥 グループの設定（任意）
     avoid_box = st.container()   # 🚫 同じ日に入れたくない先生の組み合わせ（中身は医師条件の表を読んだあとで入れる）
 
-    locked_uncount_switch(uncount_key, uncount_labels)   # 🎍 別途決定の日の当直を、期間の回数に数えない（別途決定の日があるときだけ）
-    staff_box_copy = st.container()   # 📋 条件をほかの先生に写す（表のすぐ上。中身は表を読んだあとで入れる）
-    edited_df = staff_table(base_df, editable=True, comments=imported_comments(year, month))   # 先生からのコメントは見るだけで出す
+    cond_band("B", "先生ごとの条件", "ここがメインの表です")
+    cond_b_card = st.container(key="cond_b_card")   # 条件を写す・表・枠ごとの上限・備考の全文・基本の医師条件を1つの枠に
+    with cond_b_card:
+        locked_uncount_switch(uncount_key, uncount_labels)   # 🎍 別途決定の日の当直を、期間の回数に数えない（別途決定の日があるときだけ）
+        staff_box_copy = st.container()   # 📋 条件をほかの先生に写す（表のすぐ上。中身は表を読んだあとで入れる）
+        edited_df = staff_table(base_df, editable=True, comments=imported_comments(year, month))   # 先生からのコメントは見るだけで出す
 
     staff_df = edited_df.reset_index()
     # 先生の追加・外すは、この表（今の画面の内容）をもとに行う
@@ -1255,10 +1261,11 @@ with staff_box_cond:
     _notes = [(clean_text(r.get("先生の名前", "")), "　".join(clean_text(r.get(c, "")) for c in _note_cols if clean_text(r.get(c, ""))))
               for _, r in staff_df.iterrows()]
     _notes = [(n, t) for n, t in _notes if n and t]
-    if _notes:
-        with st.expander(f"📝 備考の全文を見る（{len(_notes)}名）", expanded=False):
-            # st.table は長い文章を折り返して全部表示する
-            st.table(pd.DataFrame(_notes, columns=["先生の名前", "備考"]).set_index("先生の名前"))
+    with cond_b_card:
+        if _notes:
+            with st.expander(f"📝 備考の全文を見る（{len(_notes)}名）", expanded=False):
+                # st.table は長い文章を折り返して全部表示する
+                st.table(pd.DataFrame(_notes, columns=["先生の名前", "備考"]).set_index("先生の名前"))
     staff_df, staff_input_errors = validate_staff_inputs(staff_df, year, month)
     staff_df_calc = apply_group_rules(staff_df, group_rules)   # 計算用：グループの×の枠は上限0、△の枠は「できれば入れない」
     group_orphan_notice(staff_df, group_rules)   # 消したグループに入っている先生がいれば知らせる
