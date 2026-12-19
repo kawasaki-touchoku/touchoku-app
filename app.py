@@ -6575,6 +6575,21 @@ def doctor_notice_box():
         + "</div>", unsafe_allow_html=True)
 PAPER_NOTES_KEY = "paper_form_notes"
 
+NG_PICK_BAR_CSS = """<style>
+.st-key-ng_pick_bar{background:#eaf2ff;border:2px solid #3b6fd4;border-radius:14px;padding:10px 16px 14px;gap:.45rem}
+.st-key-ng_pick_bar .ngpick-head{font-weight:900;color:#1f4fa8;font-size:1.08rem;line-height:1.6;padding:2px 0 8px}
+.st-key-ng_pick_bar .ngpick-pos{margin-left:12px;font-weight:700;font-size:.82rem;color:#4a5f86;background:#fff;
+  border:1px solid #b8cbee;border-radius:999px;padding:1px 10px;display:inline-block;white-space:nowrap;line-height:1.5}
+.st-key-ng_pick_bar [data-testid="stSelectbox"] div:has(> input){background:#fff !important;border:2px solid #3b6fd4 !important;
+  border-radius:8px;min-height:46px}
+.st-key-ng_pick_bar [data-testid="stSelectbox"] input{font-size:1.05rem !important;font-weight:700 !important;color:#14315f !important}
+.st-key-ng_pick_bar [data-testid="stSelectbox"] div:has(> input) button{background:transparent !important;color:#3b6fd4 !important}
+.st-key-ng_pick_bar [data-testid="stButton"] button{background:#3b6fd4;color:#fff;border:none;font-weight:700;min-height:46px}
+.st-key-ng_pick_bar [data-testid="stButton"] button:hover{background:#2c58ad;color:#fff}
+.st-key-ng_pick_bar [data-testid="stButton"] button p{color:#fff}
+</style>"""
+
+
 VIEW_PASSWORD_HINT = "閲覧用のパスワードは「テスト内科　梅男」にあります。"
 
 
@@ -11205,7 +11220,14 @@ with staff_box_ng:
                 return
             st.session_state["ng_current_doctor"] = new
 
-        sel_col, prev_col, next_col = st.columns([6, 1.2, 1.2])
+        # 👤 NG日を入力する先生を選ぶ枠（目立つ青い枠。選択欄と「前の医師」「次の医師」を1つにまとめる）
+        st.markdown(NG_PICK_BAR_CSS, unsafe_allow_html=True)
+        _pick_box = st.container(key="ng_pick_bar")
+        _cur = st.session_state["ng_current_doctor"]
+        _pos = (list(doctor_names).index(_cur) + 1) if _cur in list(doctor_names) else 1
+        _pick_box.markdown(f"<div class='ngpick-head'>👤 NG日を入力する先生を選ぶ"
+                           f"<span class='ngpick-pos'>{_pos}人目／全{len(doctor_names)}人</span></div>", unsafe_allow_html=True)
+        sel_col, prev_col, next_col = _pick_box.columns([6, 1.2, 1.2], vertical_alignment="center")
         # 選択欄は、表示が変わるたびに作り直し、いつも ng_current_doctor の先生を選んだ状態で表示する
         _labels = [ng_doctor_label(n) for n in doctor_names]
         _sel_key = "ng_doctor_select_" + hashlib.sha256("\n".join(_labels).encode("utf-8")).hexdigest()[:12]
@@ -11213,11 +11235,8 @@ with staff_box_ng:
             del st.session_state[_k]
         st.session_state[_sel_key] = st.session_state["ng_current_doctor"]
         sel_col.selectbox("NG日を入力する医師", doctor_names, key=_sel_key, format_func=ng_doctor_label,
-                          on_change=on_ng_doctor_select, args=(_sel_key,))
+                          on_change=on_ng_doctor_select, args=(_sel_key,), label_visibility="collapsed")
         selected_doc = st.session_state["ng_current_doctor"]
-        # ボタンの高さを選択欄にそろえるための余白
-        prev_col.markdown("<div style='height:1.75rem'></div>", unsafe_allow_html=True)
-        next_col.markdown("<div style='height:1.75rem'></div>", unsafe_allow_html=True)
         prev_col.button("◀ 前の医師", key="ng_prev_doctor", on_click=move_ng_doctor, args=(-1, list(doctor_names)), use_container_width=True)
         next_col.button("次の医師 ▶", key="ng_next_doctor", on_click=move_ng_doctor, args=(1, list(doctor_names)), use_container_width=True)
         if st.session_state.get("ng_leave_warning") == selected_doc and (ng_is_dirty(selected_doc) or st.session_state.get(f"ng_cdirty::{selected_doc}")):
