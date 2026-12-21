@@ -1267,19 +1267,21 @@ new ResizeObserver(resize).observe(document.body);send('streamlit:componentReady
 
 
 HOVER_TABLE_HTML = r"""<!doctype html><html lang="ja"><meta charset="utf-8"><style>
-*{box-sizing:border-box}body{margin:0;font:14px system-ui,sans-serif;color:#243247;background:white}
-.scroll{overflow-x:auto;border:1px solid #d6dce5;border-radius:6px}
-table{border-collapse:separate;border-spacing:0;width:100%;min-width:720px;table-layout:fixed}
-th,td{overflow-wrap:anywhere;padding:7px 9px;border-bottom:1px solid #e4e7ed;border-right:1px solid #e4e7ed;text-align:left}
-th{white-space:nowrap;position:sticky;top:0;background:#f3f5f8;z-index:1}
-.doctor{display:inline-block;max-width:100%;white-space:normal;border-radius:4px;padding:2px 4px;outline-offset:1px;cursor:default}
+*{box-sizing:border-box}body{margin:0;font:14px "Hiragino Kaku Gothic ProN","Yu Gothic","Meiryo","Noto Sans CJK JP",system-ui,sans-serif;color:#111;background:white}
+.note{font-size:14px;line-height:1.7;color:#5b6472;margin:0 0 10px;overflow-wrap:anywhere}
+.ttl{text-align:center;font-size:21px;font-weight:800;letter-spacing:.04em;margin:2px 0 2px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:760px;table-layout:fixed}
+th,td{border:1px solid #7f7f7f;padding:5px 6px;text-align:center;overflow-wrap:anywhere}
+th{font-weight:700;background:#f2f2f2}
+td{height:31px}
+.doctor{display:inline-block;max-width:100%;white-space:normal;border-radius:4px;padding:1px 4px;outline-offset:1px;cursor:default}
 .doctor.match{background:#ffeb70!important;color:#111!important;outline:2px solid #bf7100;font-weight:800}
 .doctor:focus-visible{outline:2px solid #bf7100}
-.note{font-size:16px;line-height:1.7;font-weight:500;color:#243247;margin:0 0 12px;overflow-wrap:anywhere}
 </style><body>
 <p class="note">名前にカーソルを合わせると同じ医師を強調します。クリックするとカーソルを外しても強調表示が続き、同じ名前をもう一度クリックすると解除します。スマートフォンではタップで同じ操作ができます。</p>
-<div class="scroll"><table><colgroup><col style="width:12%"><col style="width:10%"><col span="6" style="width:13%"></colgroup>
-<thead><tr id="head"></tr></thead><tbody id="body"></tbody></table></div>
+<div class="ttl" id="ttl"></div>
+<div class="scroll"><table><colgroup id="cols"></colgroup><thead id="head"></thead><tbody id="body"></tbody></table></div>
 <script>
 function notify(type,data={}){window.parent.postMessage({isStreamlitMessage:true,type,...data},'*');}
 let lastHeight=0;
@@ -1287,8 +1289,13 @@ function resizeFrame(){const h=Math.ceil(document.body.getBoundingClientRect().h
 let pinned=null;
 function highlight(name){document.querySelectorAll('.doctor').forEach(el=>el.classList.toggle('match',name!==null&&el.dataset.doctor===name));}
 function render(table){
+  document.getElementById('ttl').textContent=table.title||'';
+  const cols=document.getElementById('cols');cols.replaceChildren();
+  (table.widths||[]).forEach(w=>{const c=document.createElement('col');c.style.width=w;cols.append(c);});
   const head=document.getElementById('head');head.replaceChildren();
-  table.columns.forEach(c=>{const th=document.createElement('th');th.textContent=c;head.append(th);});
+  (table.head||[]).forEach(hr=>{const tr=document.createElement('tr');
+    hr.forEach(h=>{const th=document.createElement('th');th.textContent=h.text;if(h.colspan)th.colSpan=h.colspan;if(h.rowspan)th.rowSpan=h.rowspan;if(h.style)th.style.cssText=h.style;tr.append(th);});
+    head.append(tr);});
   const body=document.getElementById('body');body.replaceChildren();
   table.rows.forEach(cells=>{
     const tr=document.createElement('tr');
@@ -1321,24 +1328,57 @@ notify('streamlit:componentReady',{apiVersion:1});
 </script></body></html>"""
 
 
-def hover_schedule_data(df, shift_columns, doctors, color_style):
-    """結果の表の中身をデータとして組み立てる（HTMLは固定なので部品は増えない）。"""
+def hover_schedule_data(df, shift_columns, doctors, color_style, year=None, month=None, title=""):
+    """
+    結果の表の中身をデータとして組み立てる（HTMLは固定なので部品は増えない）。
+    見た目は掲示用のExcelと同じ形：表題・病棟／外来の見出し（色つきの枠名）・日付と曜日・休日の行はオレンジ・平日の日直は灰色。
+    ICU病棟（循環器）の列は画面では出さない。ハイライトの色・不足（未決定）の赤い枠は、行の色より優先する。
+    """
     doctor_set = set(doctors)
+    slots = [s for _, _, items in POSTING_GROUPS for s in items if s[0] in shift_columns]
+    head1 = [{"text": "日付", "colspan": 2, "rowspan": 3}]
+    head2, head3, groups = [], [], []
+    for top, sub, items in POSTING_GROUPS:
+        items = [it for it in items if it[0] in shift_columns]
+        if not items:
+            continue
+        if groups and groups[-1]["text"] == top:
+            groups[-1]["colspan"] += len(items)
+        else:
+            groups.append({"text": top, "colspan": len(items), "sub": bool(sub)})
+        if sub:
+            head2.append({"text": sub, "colspan": len(items), "style": "background:#fff;font-weight:500;font-size:12.5px"})
+        for slot, label, bg, fg in items:
+            head3.append({"text": label, "style": f"background:#{bg};color:#{fg}"})
+    for g in groups:
+        sub = g.pop("sub")
+        head1.append({**g, **({} if sub else {"rowspan": 2})})
     rows = []
     for _, row in df.iterrows():
-        cells = []
-        for col in df.columns:
-            value = str(row[col])
-            if col in shift_columns:
-                style = color_style(value)
-                tokens = [x.strip() for x in re.split(r'[、,]', value)]
-                parts = [{"text": t, "doctor": t if t in doctor_set else None} for t in tokens]
-            else:
-                style = 'color:#ff4b4b;font-weight:bold;' if row.get('平日/休日') == '休日' else ''
-                parts = [{"text": value, "doctor": None}]
-            cells.append({"style": style, "parts": parts})
+        holiday = clean_text(row.get("平日/休日", "")) == "休日"
+        dt = parse_shift_date(row.get("日付", ""), year, month) if year else None
+        base = "background:#F8CBAD;" if holiday else ""
+        date_txt = f"{dt.year}/{dt.month}/{dt.day}" if dt else clean_text(row.get("日付", ""))
+        wd_txt = WEEKDAYS_JA[dt.weekday()] if dt else clean_text(row.get("平日/休日", ""))
+        cells = [{"style": base, "parts": [{"text": date_txt, "doctor": None}]},
+                 {"style": base + ("color:#C00000;font-weight:700;" if holiday else ""), "parts": [{"text": wd_txt, "doctor": None}]}]
+        for slot, label, _, _ in slots:
+            value = str(row.get(slot, ""))
+            shown = "" if value.strip() in ("-", "nan", "None", "") else value
+            cell_base = base if holiday else ("background:#EDEDED;" if label.endswith("日直") else "")
+            tokens = [x.strip() for x in re.split(r'[、,]', shown)] if shown else []
+            parts = []
+            for t in tokens:
+                m = re.match(r"⚠️?不足\((\d+)名\)", t)
+                if m:
+                    parts.append({"text": "⚠ 未決定" + (f"({m.group(1)}名)" if m.group(1) != "1" else ""), "doctor": None})
+                else:
+                    parts.append({"text": t, "doctor": t if t in doctor_set else None})
+            cells.append({"style": cell_base + (color_style(value) or ""), "parts": parts})
         rows.append(cells)
-    return {"columns": [str(c) for c in df.columns], "rows": rows}
+    n = len(slots)
+    widths = ["11%", "5%"] + [f"{84 / max(n, 1):.2f}%"] * n
+    return {"title": title, "head": [head1, head2, head3] if head2 else [head1, head3], "rows": rows, "widths": widths}
 
 
 # ==========================================
@@ -11819,7 +11859,8 @@ if len(staff_df) > 0:
                 st.caption("「別途決定」にした日（" + "・".join(f"{month}/{d}" for d in sorted(locked_days)) + "）は、このアプリでは当直を決めていません（確定当直に入れた分だけ表示）。")
             # 表の中身はデータとして渡す。部品（一時ファイル）は1つのまま増えない。
             horizontal_ng_component(HOVER_TABLE_HTML)(
-                table=hover_schedule_data(df_result, shift_columns, doctors_list, color_highlighted_doctor),
+                table=hover_schedule_data(df_result, shift_columns, doctors_list, color_highlighted_doctor,
+                                          year, month, f"内科当直表（{year}年{month}月）"),
                 key="hover_schedule_table",
                 default=None,
             )

@@ -1961,7 +1961,8 @@ if len(staff_df) > 0:
                 st.caption("「別途決定」にした日（" + "・".join(P.label(d) for d in sorted(locked_days)) + "）は、このアプリでは当直を決めていません（確定当直に入れた分だけ表示）。")
             # 表の中身はデータとして渡す。部品（一時ファイル）は1つのまま増えない。
             horizontal_ng_component(HOVER_TABLE_HTML)(
-                table=hover_schedule_data(df_result, shift_columns, doctors_list, color_highlighted_doctor),
+                table=hover_schedule_data(df_result, shift_columns, doctors_list, color_highlighted_doctor,
+                                          year, month, f"内科当直表（{P.title()}）"),
                 key="hover_schedule_table",
                 default=None,
             )
