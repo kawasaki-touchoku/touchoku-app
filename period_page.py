@@ -311,7 +311,7 @@ def remote_admin_panel(year, month, doctor_rows, custom_holidays, next_month_spe
                     st.warning(f"先生側の画面に休日・別途決定を反映できませんでした。「締め切り日・休日設定を更新」を押してください。詳細：{e}")
 
         # --- 専用URL ---
-        st.markdown("##### 🔗 先生ごとの専用URL（固定）")
+        st.markdown("##### 📱 先生ごとの専用URL（固定）")
         missing = [name for name, _ in doctor_rows if name not in tokens]
         if missing:
             st.caption(f"まだURLがない先生：{'、'.join(missing)}")
@@ -350,21 +350,7 @@ def remote_admin_panel(year, month, doctor_rows, custom_holidays, next_month_spe
             remote_clear_cache()
             st.rerun()
         submissions = remote_latest_submissions(month_key)
-        status_rows = []
-        for name, _ in doctor_rows:
-            r = submissions.get(name)
-            text = r.get("NG日", "") if r else ""
-            status_rows.append({
-                "先生": name,
-                "状況": "✅ 提出済み" if r else "⏳ 未提出",
-                "最終保存": r.get("保存日時", "") if r else "",
-                "NG日": (ng_text_summary(text, year, month, custom_holidays) or "NG日なし") if r else "",
-                "コメント": r.get("コメント", "") if r else "",
-            })
-        done = sum(1 for r in status_rows if r["状況"].startswith("✅"))
-        with_comment = sum(1 for r in status_rows if r["コメント"].strip())
-        st.caption(f"提出済み {done} / {len(status_rows)} 名" + (f"　💬 コメントあり {with_comment} 名（表の「コメント」列）" if with_comment else ""))
-        st.dataframe(pd.DataFrame(status_rows), hide_index=True, use_container_width=True)
+        receive_status_ui([n for n, _ in doctor_rows], submissions, year, month, custom_holidays)
 
         flash = st.session_state.pop("remote_import_message", None)
         if flash:
@@ -379,9 +365,12 @@ def remote_admin_panel(year, month, doctor_rows, custom_holidays, next_month_spe
             return {**r, "NG日": ng_dict_to_text(kept)}
         importable = {name: _drop_locked(r) for name, r in submissions.items() if name in {n for n, _ in doctor_rows}}
         if importable:
+            receive_both_ui([n for n, _ in doctor_rows], importable, year, month)
             mode = "replace"   # 取り込むと、その先生のNG日は提出内容に置き換わる
             changes = []
             for name, r in importable.items():
+                if paper_info(name, year, month) and paper_choice(name, year, month, r) != "url":
+                    continue   # 紙でも受け取っている先生は、上の「どちらを使いますか？」で決める
                 submitted = parse_ng_dict(r.get("NG日", ""), year, month)
                 result, _ = planned_import(name, year, month, submitted, mode)
                 now = {d: st.session_state.get(f"ng_{name}_{year}_{month}_{d}", "OK") for d in day_is_holiday}
@@ -405,7 +394,7 @@ def remote_admin_panel(year, month, doctor_rows, custom_holidays, next_month_spe
                 st.caption("取り込むと、その先生のNG日は提出内容に置き換わります（ファイルなどで入れていたNGは消えます）。"
                            "選ばなかった先生や、提出していない先生のNG日は変わりません。取り込んだあとも、下のカレンダーで個別に直せます。")
             else:
-                st.caption("提出内容は、すべてアプリに取り込み済みです。")
+                st.caption("ほかに取り込む提出はありません（URLだけで出した先生の分は、すべて取り込み済みです）。")
         # --- 取り込みの取り消し ---
         undoable = import_undo_doctors(year, month, [n for n, _ in doctor_rows])
         if undoable:
@@ -487,6 +476,7 @@ def work_state_restore():
     for name, cv in (data.get("comments") or {}).items():
         if isinstance(cv, (list, tuple)) and cv and str(cv[0]).strip():
             st.session_state[f"ng_import_comment_{name}_{y}_{m}"] = (str(cv[0]), str(cv[1]) if len(cv) > 1 else "")
+    paper_restore(data, y, m)   # 📄 紙で受け取った先生
     for name in data.get("comments_manual") or []:
         if f"ng_import_comment_{name}_{y}_{m}" in st.session_state:
             st.session_state[f"ng_manual_comment_{name}_{y}_{m}"] = True
@@ -1394,7 +1384,7 @@ with staff_box_ng:
                 1 for d in range(1, num_days + 1)
                 if d not in locked_days and effective_ng(st.session_state.get(f"ng_{name}_{year}_{month}_{d}", "OK"), day_is_holiday[d]) != "OK"
             )
-            mark = "　💬" if name in doctor_comments or doctor_notes.get(name) else ""
+            mark = ("　📄 紙" if paper_info(name, year, month) else "") + ("　💬" if name in doctor_comments or doctor_notes.get(name) else "")
             return (f"{name}（NG {count}日）" if count else f"{name}（NGなし）") + mark
 
         # --- 反映していない変更があるまま先生を切り替えようとしたときの注意 ---
@@ -1475,6 +1465,7 @@ with staff_box_ng:
             if doc_name == selected_doc:
                 with _ng_card.container(key="ng_doc_body"):
                     st.markdown(f"#### 🩺 {doc_name} 先生のNG日")
+                    paper_received_ui(doc_name, year, month)   # 📄 紙で受け取った
                     note = doctor_notes.get(doc_name, "")
                     comment, comment_at = doctor_comments.get(doc_name, ("", ""))
                     if note:   # 先生からのコメントは、カレンダーの下の「管理者へのコメント・要望」の欄に出す
@@ -1712,6 +1703,7 @@ work_snapshot = {
     "staff_csv": keep_blank_slot_caps(staff_df).to_csv(index=False),   # 枠ごとの上限の空欄は空欄のまま保存する
     "priority": {k: int(v) for k, v in shortage_priority.items()},
     "comments": {n: list(v) for n, v in imported_comments(year, month).items()},
+    "paper_received": paper_snapshot(year, month),   # 📄 紙で受け取った先生
     "comments_manual": manual_comment_names(year, month),   # ②で手入力したコメント（URLの取り込みで消さない）
     "alerts": {k: int(st.session_state.get(f"alert_{k}", v) or 0) for k, v in MATRIX_COUNT_ALERTS.items()},
     "alerts_gap_basis": "between",   # 当直の間隔は「あいだに空いた日数」（これがない古い保存は日付の差なので、読むときに1減らす）

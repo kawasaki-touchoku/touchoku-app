@@ -4690,6 +4690,7 @@ def work_state_restore():
     for name, cv in (data.get("comments") or {}).items():
         if isinstance(cv, (list, tuple)) and cv and str(cv[0]).strip():
             st.session_state[f"ng_import_comment_{name}_{y}_{m}"] = (str(cv[0]), str(cv[1]) if len(cv) > 1 else "")
+    paper_restore(data, y, m)   # 📄 紙で受け取った先生
     for name in data.get("comments_manual") or []:
         if f"ng_import_comment_{name}_{y}_{m}" in st.session_state:
             st.session_state[f"ng_manual_comment_{name}_{y}_{m}"] = True
@@ -6126,7 +6127,7 @@ def work_save_floating():
                                     f"color:#5c4a00;margin:-4px 0 6px'>📝 {html_escape(_m)}</div>", unsafe_allow_html=True)
                     st.button("この作業を読み込む", key="work_restore", type="primary", on_click=work_state_restore)
                     st.caption("年月・休日と別途決定の日（数えないスイッチを含む）・増員設定・確定当直・医師条件（NG日・グループの設定を含む）・同じ日に入れたくない先生の組・"
-                               "先生からのコメント（取り込んだもの・書き写したもの）・不足時の優先順位・アラートの基準・紙の用紙の注意書きが、"
+                               "先生からのコメント（取り込んだもの・書き写したもの）・紙で受け取った先生の印・不足時の優先順位・アラートの基準・紙の用紙の注意書きが、"
                                "途中保存したときの状態に戻ります。今の画面の入力内容は置き換わります。")
                 else:
                     st.caption("まだ途中保存された作業はありません。左の「💾 作業を途中保存する」で保存できます。")
@@ -6561,6 +6562,181 @@ def planned_import(name, year, month, submitted, mode):
     return result, base
 
 
+# ---- 📄 紙で受け取った先生の印（紙とURLの両方で集めるとき、どちらで出たかを見分ける） ----
+# ng_paper_{先生}_{年}_{月} = {"at": 受取の日時, "choice": None／"paper"／"url", "sub": 選んだときのURLの保存日時,
+#                              "ng": URLの内容に置き換える前の紙のNG日 {日: 種類}, "comment": そのときのコメント, "manual": 手入力のコメントか}
+def paper_key(name, year, month):
+    return f"ng_paper_{name}_{year}_{month}"
+
+
+def paper_info(name, year, month):
+    """紙で受け取った先生なら、その記録（dict）。受け取っていなければ None。"""
+    return st.session_state.get(paper_key(name, year, month))
+
+
+def paper_snapshot(year, month):
+    """途中保存に入れる、紙で受け取った先生の記録。"""
+    prefix, suffix = "ng_paper_", f"_{year}_{month}"
+    return {k[len(prefix):-len(suffix)]: v for k, v in st.session_state.items()
+            if k.startswith(prefix) and k.endswith(suffix) and isinstance(v, dict)}
+
+
+def paper_restore(data, year, month):
+    """途中保存から、紙で受け取った先生の記録を戻す（古い保存にはない）。"""
+    for name, v in (data.get("paper_received") or {}).items():
+        if isinstance(v, dict):
+            v = dict(v)
+            v["ng"] = {int(d): x for d, x in (v.get("ng") or {}).items()}
+            st.session_state[paper_key(name, year, month)] = v
+
+
+def ng_now(name, year, month):
+    """今アプリに入っている、その先生のNG日 {日: 種類}。"""
+    num_days = calendar.monthrange(year, month)[1]
+    now = {d: st.session_state.get(f"ng_{name}_{year}_{month}_{d}", "OK") for d in range(1, num_days + 1)}
+    return {d: v for d, v in now.items() if v != "OK"}
+
+
+def paper_choice(name, year, month, submission):
+    """紙とURLの両方が出ている先生で、どちらを使うか決めてあれば "paper"／"url"。URLが出し直されたら、決め直す（None）。"""
+    info = paper_info(name, year, month)
+    if not info or not submission or info.get("sub") != submission.get("保存日時", ""):
+        return None
+    return info.get("choice")
+
+
+def paper_back_to_paper(name, year, month):
+    """URLの内容に置き換えたNG日・コメントを、置き換える前の紙の内容に戻す。"""
+    info = paper_info(name, year, month)
+    if not info or info.get("choice") != "url":
+        return
+    num_days = calendar.monthrange(year, month)[1]
+    for d in range(1, num_days + 1):
+        st.session_state[f"ng_{name}_{year}_{month}_{d}"] = info["ng"].get(d, "OK")
+    ckey, mkey = f"ng_import_comment_{name}_{year}_{month}", f"ng_manual_comment_{name}_{year}_{month}"
+    st.session_state.pop(ckey, None)
+    st.session_state.pop(mkey, None)
+    if info.get("comment"):
+        st.session_state[ckey] = tuple(info["comment"])
+        if info.get("manual"):
+            st.session_state[mkey] = True
+    for k in ("ng_import_undo_", "ng_import_undo_comment_", "ng_import_last_"):
+        st.session_state.pop(f"{k}{name}_{year}_{month}", None)
+    for k in ("ng_dirty::", "ng_cdirty::"):
+        st.session_state.pop(k + name, None)
+    st.session_state[paper_key(name, year, month)] = {**info, "choice": None, "sub": "", "ng": {}, "comment": None, "manual": False}
+
+
+def paper_use_paper(name, year, month, saved_at):
+    """「📄 紙の内容を使う」"""
+    paper_back_to_paper(name, year, month)
+    info = paper_info(name, year, month)
+    if info:
+        st.session_state[paper_key(name, year, month)] = {**info, "choice": "paper", "sub": saved_at}
+        st.session_state["remote_import_message"] = f"{name} 先生は、紙の内容を使います。"
+
+
+def _paper_toggle(name, year, month, widget_key):
+    if st.session_state.get(widget_key):
+        st.session_state[paper_key(name, year, month)] = {"at": remote_now(), "choice": None, "sub": "", "ng": {}, "comment": None, "manual": False}
+    else:
+        st.session_state.pop(paper_key(name, year, month), None)
+
+
+def paper_received_ui(name, year, month):
+    """②の先生ごとの画面：「📄 紙で受け取った」のチェック。"""
+    info = paper_info(name, year, month)
+    wkey = f"paperchk_{name}_{year}_{month}"
+    st.session_state[wkey] = bool(info)
+    st.markdown("<style>.st-key-paper_recv_box{background:#fff9ec;border:1.5px solid #e0a83c;border-radius:10px;padding:8px 14px 10px;gap:.1rem}</style>",
+                unsafe_allow_html=True)
+    with st.container(key="paper_recv_box"):
+        st.checkbox("**📄 紙で受け取った**", key=wkey, on_change=_paper_toggle, args=(name, year, month, wkey))
+        st.caption("紙の用紙を受け取った先生にチェックします（NG日がない先生も）。"
+                   + (f"受取：{str(info.get('at', ''))[5:16]}" if info else ""))
+
+
+RECEIVE_PILLS = {   # 提出状況の印：(表示, 文字色, 背景色, 線の色)
+    "url": ("📱 URLで提出", "#125a8c", "#e8f4fd", "#9fcdec"),
+    "paper": ("📄 紙で受取", "#7a4a00", "#fff4dc", "#e9c47a"),
+    "both": ("⚠ 両方", "#b42318", "#ffe9e9", "#f1a9a3"),
+    "none": ("⏳ 未提出", "#5b6472", "#f1f3f5", "#d0d5db"),
+}
+
+
+def receive_status_ui(names, submissions, year, month, holidays):
+    """提出状況の表：URLで提出・紙で受取・両方（どちらを使うか決めていない）・未提出を、1つの表で見る。"""
+    def summary(text):
+        return html_escape(ng_text_summary(text, year, month, holidays) or "NG日なし")
+
+    def pill(kind, extra=""):
+        label, fg, bg, line = RECEIVE_PILLS[kind]
+        return (f"<span style='display:inline-block;white-space:nowrap;border-radius:999px;padding:2px 11px;font-weight:700;font-size:.84rem;"
+                f"color:{fg};background:{bg};border:1px solid {line}'>{label}{extra}</span>")
+    counts = {k: 0 for k in RECEIVE_PILLS}
+    body, with_comment = [], 0
+    for name in names:
+        r, info = submissions.get(name), paper_info(name, year, month)
+        choice = paper_choice(name, year, month, r)
+        comment = str(r.get("コメント", "") or "").strip() if r else ""
+        if not r or choice == "paper":
+            own = imported_comments(year, month).get(name) if info else None
+            comment = own[0] if own else ""
+        with_comment += bool(comment)
+        note = ""
+        if r and info and not choice:
+            kind = "both"
+            url_ng = summary(r.get("NG日", ""))
+            paper_ng = summary(ng_dict_to_text(info["ng"] if info.get("choice") == "url" else ng_now(name, year, month)))
+            when = f"URL {html_escape(str(r.get('保存日時', ''))[5:16])}<br>紙 {html_escape(str(info.get('at', ''))[5:16])}"
+            ng = f"URL：{url_ng}<br>紙（アプリ）：{paper_ng}"
+        elif info and choice != "url":
+            kind, when = "paper", html_escape(str(info.get("at", ""))[5:16])
+            ng = summary(ng_dict_to_text(ng_now(name, year, month)))
+            note = "（URLもあり）" if r else ""
+        elif r:
+            kind, when = "url", html_escape(str(r.get("保存日時", ""))[5:16])
+            ng = summary(r.get("NG日", ""))
+            note = "（紙もあり）" if info else ""
+        else:
+            kind, when, ng = "none", "", ""
+        counts[kind] += 1
+        small = f"<div style='font-size:.75rem;color:#6a7686'>{note}</div>" if note else ""
+        body.append(f"<tr{' style=background:#fff7f6' if kind == 'both' else ''}><td>{html_escape(name)}</td><td>{pill(kind)}{small}</td>"
+                    f"<td>{when}</td><td>{ng}</td><td>{html_escape(comment)}</td></tr>")
+    st.markdown("<div style='display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 8px'>"
+                + "".join(pill(k, f" {counts[k]}名") for k in RECEIVE_PILLS)
+                + (f"<span style='font-size:.84rem;color:#5b6472;align-self:center'>💬 コメントあり {with_comment}名</span>" if with_comment else "")
+                + "</div>"
+                "<style>.recvt{border-collapse:collapse;width:100%;min-width:640px;font-size:.88rem;margin:0}"
+                ".recvt th,.recvt td{border:1px solid #e3e6ea !important;padding:6px 9px !important;text-align:left;vertical-align:middle}"
+                ".recvt th{background:#f6f8fa;color:#5b6472;position:sticky;top:0;z-index:1}</style>"
+                "<div style='max-height:520px;overflow:auto;border:1px solid #e3e6ea;border-radius:8px'><table class='recvt'>"
+                "<thead><tr><th>先生</th><th>状況</th><th>日時</th><th>NG日</th><th>コメント</th></tr></thead><tbody>"
+                + "".join(body) + "</tbody></table></div>", unsafe_allow_html=True)
+    st.caption("紙の印は、② の先生ごとの画面の「📄 紙で受け取った」で付けます。付けたあとは「💾 途中保存」を押してください。")
+
+
+def receive_both_ui(names, importable, year, month):
+    """紙とURLの両方が出ている先生：どちらの内容を使うかを選ぶ。"""
+    both = [n for n in names if n in importable and paper_info(n, year, month)]
+    if not both:
+        return
+    word = {"paper": "紙の内容を使用中", "url": "URLの内容を使用中", None: "まだ決めていません"}
+    state = {n: paper_choice(n, year, month, importable[n]) for n in both}
+    both.sort(key=lambda n: state[n] is not None)   # まだ決めていない先生を先に
+    with st.container(border=True):
+        st.markdown("**⚠ 紙とURLの両方が出ている先生：どちらを使いますか？**")
+        st.caption("上の表で内容を見比べて選びます。選んだあとも変えられます。URLが出し直されたときは、もう一度選びます。")
+        target = st.selectbox("両方出ている先生", both, format_func=lambda n: f"{n}（{word[state[n]]}）", label_visibility="collapsed",
+                              key="recv_both_" + hashlib.sha256(repr([(n, state[n]) for n in both]).encode()).hexdigest()[:12])
+        c1, c2 = st.columns(2)
+        c1.button("📱 URLの内容を使う", key="recv_use_url", use_container_width=True, disabled=state[target] == "url",
+                  on_click=import_remote_ng, args=(year, month, {target: importable[target]}, "replace"))
+        c2.button("📄 紙の内容を使う", key="recv_use_paper", use_container_width=True, disabled=state[target] == "paper",
+                  on_click=paper_use_paper, args=(target, year, month, importable[target].get("保存日時", "")))
+
+
 def import_remote_ng(year, month, submissions, mode="merge"):
     """先生方の提出内容を、アプリのNGカレンダー（画面の保存値）に取り込む。"""
     num_days = calendar.monthrange(year, month)[1]
@@ -6570,6 +6746,11 @@ def import_remote_ng(year, month, submissions, mode="merge"):
         # 取り消せるように、最初に取り込む前のNG日を覚えておく（取り込み直しても、いちばん最初の状態に戻せる）
         undo_key = f"ng_import_undo_{doctor}_{year}_{month}"
         ckey, mkey = f"ng_import_comment_{doctor}_{year}_{month}", f"ng_manual_comment_{doctor}_{year}_{month}"
+        info = paper_info(doctor, year, month)
+        if info:   # 紙でも受け取っている先生：URLの内容にする前の紙の内容を覚えておき、URLを使うと決めたことにする
+            if info.get("choice") != "url":
+                info = {**info, "ng": ng_now(doctor, year, month), "comment": st.session_state.get(ckey), "manual": bool(st.session_state.get(mkey))}
+            st.session_state[paper_key(doctor, year, month)] = {**info, "choice": "url", "sub": r.get("保存日時", "")}
         if undo_key not in st.session_state:
             before = {d: st.session_state.get(f"ng_{doctor}_{year}_{month}_{d}", "OK") for d in range(1, num_days + 1)}
             st.session_state[undo_key] = {d: v for d, v in before.items() if v != "OK"}
@@ -6600,6 +6781,10 @@ def undo_remote_import(year, month, names):
     num_days = calendar.monthrange(year, month)[1]
     done = []
     for name in names:
+        if (paper_info(name, year, month) or {}).get("choice") == "url":   # 紙でも受け取っている先生は、紙の内容に戻す
+            paper_back_to_paper(name, year, month)
+            done.append(name)
+            continue
         before = st.session_state.pop(f"ng_import_undo_{name}_{year}_{month}", None)
         if before is None:
             continue
@@ -7036,7 +7221,7 @@ def remote_admin_panel(year, month, doctor_rows, custom_holidays, next_month_spe
                     st.warning(f"先生側の画面に休日・別途決定を反映できませんでした。「締め切り日・休日設定を更新」を押してください。詳細：{e}")
 
         # --- 専用URL ---
-        st.markdown("##### 🔗 先生ごとの専用URL（固定）")
+        st.markdown("##### 📱 先生ごとの専用URL（固定）")
         missing = [name for name, _ in doctor_rows if name not in tokens]
         if missing:
             st.caption(f"まだURLがない先生：{'、'.join(missing)}")
@@ -7075,21 +7260,7 @@ def remote_admin_panel(year, month, doctor_rows, custom_holidays, next_month_spe
             remote_clear_cache()
             st.rerun()
         submissions = remote_latest_submissions(month_key)
-        status_rows = []
-        for name, _ in doctor_rows:
-            r = submissions.get(name)
-            text = r.get("NG日", "") if r else ""
-            status_rows.append({
-                "先生": name,
-                "状況": "✅ 提出済み" if r else "⏳ 未提出",
-                "最終保存": r.get("保存日時", "") if r else "",
-                "NG日": (ng_text_summary(text, year, month, custom_holidays) or "NG日なし") if r else "",
-                "コメント": r.get("コメント", "") if r else "",
-            })
-        done = sum(1 for r in status_rows if r["状況"].startswith("✅"))
-        with_comment = sum(1 for r in status_rows if r["コメント"].strip())
-        st.caption(f"提出済み {done} / {len(status_rows)} 名" + (f"　💬 コメントあり {with_comment} 名（表の「コメント」列）" if with_comment else ""))
-        st.dataframe(pd.DataFrame(status_rows), hide_index=True, use_container_width=True)
+        receive_status_ui([n for n, _ in doctor_rows], submissions, year, month, custom_holidays)
 
         flash = st.session_state.pop("remote_import_message", None)
         if flash:
@@ -7104,9 +7275,12 @@ def remote_admin_panel(year, month, doctor_rows, custom_holidays, next_month_spe
             return {**r, "NG日": ng_dict_to_text(kept)}
         importable = {name: _drop_locked(r) for name, r in submissions.items() if name in {n for n, _ in doctor_rows}}
         if importable:
+            receive_both_ui([n for n, _ in doctor_rows], importable, year, month)
             mode = "replace"   # 取り込むと、その先生のNG日は提出内容に置き換わる
             changes = []
             for name, r in importable.items():
+                if paper_info(name, year, month) and paper_choice(name, year, month, r) != "url":
+                    continue   # 紙でも受け取っている先生は、上の「どちらを使いますか？」で決める
                 submitted = parse_ng_dict(r.get("NG日", ""), year, month)
                 result, _ = planned_import(name, year, month, submitted, mode)
                 now = {d: st.session_state.get(f"ng_{name}_{year}_{month}_{d}", "OK") for d in day_is_holiday}
@@ -7130,7 +7304,7 @@ def remote_admin_panel(year, month, doctor_rows, custom_holidays, next_month_spe
                 st.caption("取り込むと、その先生のNG日は提出内容に置き換わります（ファイルなどで入れていたNGは消えます）。"
                            "選ばなかった先生や、提出していない先生のNG日は変わりません。取り込んだあとも、下のカレンダーで個別に直せます。")
             else:
-                st.caption("提出内容は、すべてアプリに取り込み済みです。")
+                st.caption("ほかに取り込む提出はありません（URLだけで出した先生の分は、すべて取り込み済みです）。")
         # --- 取り込みの取り消し ---
         undoable = import_undo_doctors(year, month, [n for n, _ in doctor_rows])
         if undoable:
@@ -10358,7 +10532,7 @@ def manual_page():
                        ["最後に<b>「💾 作業を途中保存する」</b>を押します。翌月は「📋 保存してある医師条件を引き継ぐ」で、この医師条件から始められます。",
                         "途中保存は、保存した回ごとに、各月それぞれ新しいものから20回分まで残ります（ほかの月の保存は消えません）。「📂 前回の作業の続きから始める」で、どの回から再開するかを選べます。",
                         "保存するときに<b>メモ</b>（例：「NG取り込み済み」「第2案」）を残せます。メモは、続きから始めるときの一覧に出るので、どの回か見分けられます。"],
-                       tip="途中保存に入るもの：メモ・年月・休日・別途決定の日・「別途決定の日の当直を数えない」スイッチ・翌月1日の扱い・増員設定・確定当直・医師条件（NG日・グループの設定を含む）・同じ日に入れたくない先生の組・先生からのコメント（取り込んだもの・書き写したもの）・不足時の優先順位・アラートの基準・紙の用紙の注意書き。年間の当直回数は別の場所に保存します（まだ保存していない分があれば、途中保存のときに一緒に保存します）。作った当直案は入りません。"))
+                       tip="途中保存に入るもの：メモ・年月・休日・別途決定の日・「別途決定の日の当直を数えない」スイッチ・翌月1日の扱い・増員設定・確定当直・医師条件（NG日・グループの設定を含む）・同じ日に入れたくない先生の組・先生からのコメント（取り込んだもの・書き写したもの）・紙で受け取った先生の印・不足時の優先順位・アラートの基準・紙の用紙の注意書き。年間の当直回数は別の場所に保存します（まだ保存していない分があれば、途中保存のときに一緒に保存します）。作った当直案は入りません。"))
     if t_ng:
         _ug("<div class='lead'>NG日は「👩‍⚕️ 先生ごとの条件」の <b>② NG日を入れる</b> で入れます。</div>"
             "<h4>方法1：管理者が直接入れる</h4>"
@@ -10371,6 +10545,9 @@ def manual_page():
             + _ug_step(None, "NGを押す", "先生ごとのカレンダー",
                        ["入れない日の「日直」「宿直」のボタンを押してNGにします。もう一度押すと戻ります。",
                         "「全日NGにする」「すべてOKに戻す」で、まとめて指定・解除もできます。"])
+            + _ug_step(None, "「紙で受け取った」に印を付ける", "先生の名前のすぐ下の「📄 紙で受け取った」",
+                       ["紙を受け取った先生にチェックします（NG日がない先生も）。先生を選ぶ欄に「📄 紙」と出て、提出状況の表でも「📄 紙で受取」になります。",
+                        "チェックは途中保存に入ります。付けたあとは「💾 途中保存」を押してください。"])
             + _ug_step(None, "コメントを書き写す", "カレンダーの下のオレンジの枠「📝 管理者へのコメント・要望」",
                        ["紙の用紙のいちばん下の欄に書かれたコメントを書き写します（書いていなければ空のまま）。",
                         "③の表の「💬 先生からのコメント」の列や、「💬 先生方のコメント・備考の一覧」に出ます。"], optional=True)
@@ -10395,7 +10572,8 @@ def manual_page():
                         "先生の画面には、「📢 先生へのお願い」（働き方改革・NGが多いときの調整・遅延不可）と、閲覧用の画面へのリンク（パスワードのありかの案内つき）が出ます。",
                         "保存したNGが、ほかの先生（3人以上提出）の平均より多いときだけ、「⚠ ほかの先生より NG が多くなっています」と注意が出ます（平均以下なら何も出ません。ほかの先生1人ずつの回数は出しません）。",
                         "翌日PM dutyの曜日の宿直には⚠が付きます（原則としてその宿直には入らないので、NGを押さなくて大丈夫です。翌日が休日のときは入ることがあります）。"])
-            + _ug_step(None, "提出状況を確かめる", "管理画面の表", ["提出済み・未提出・コメントを確認できます。「🔄 最新の状態に更新」で最新になります。"])
+            + _ug_step(None, "提出状況を確かめる", "管理画面の表", ["<b>📱 URLで提出・📄 紙で受取・⚠ 両方・⏳ 未提出</b>の人数と、先生ごとのNG日・コメントを確認できます。「🔄 最新の状態に更新」で最新になります。",
+                        "<b>⚠ 両方</b>の先生は、「どちらを使いますか？」の欄で「📱 URLの内容を使う」か「📄 紙の内容を使う」を選びます（あとから変えられます）。"])
             + _ug_step(None, "締め切る", "管理画面", ["<b>「🔒 締め切る」</b>を押すと、先生側は直せなくなります。"])
             + _ug_step(None, "取り込む", "管理画面の「取り込むと変わる先生」",
                        ["内容とコメントを確かめ、取り込む先生を選んで<b>「⬇️ 選んだ先生のNG日を取り込む」</b>を押します。",
@@ -11293,7 +11471,7 @@ with staff_box_ng:
                 1 for d in range(1, num_days + 1)
                 if d not in locked_days and effective_ng(st.session_state.get(f"ng_{name}_{year}_{month}_{d}", "OK"), day_is_holiday[d]) != "OK"
             )
-            mark = "　💬" if name in doctor_comments or doctor_notes.get(name) else ""
+            mark = ("　📄 紙" if paper_info(name, year, month) else "") + ("　💬" if name in doctor_comments or doctor_notes.get(name) else "")
             return (f"{name}（NG {count}日）" if count else f"{name}（NGなし）") + mark
 
         # --- 反映していない変更があるまま先生を切り替えようとしたときの注意 ---
@@ -11374,6 +11552,7 @@ with staff_box_ng:
             if doc_name == selected_doc:
                 with _ng_card.container(key="ng_doc_body"):
                     st.markdown(f"#### 🩺 {doc_name} 先生のNG日")
+                    paper_received_ui(doc_name, year, month)   # 📄 紙で受け取った
                     note = doctor_notes.get(doc_name, "")
                     comment, comment_at = doctor_comments.get(doc_name, ("", ""))
                     if note:   # 先生からのコメントは、カレンダーの下の「管理者へのコメント・要望」の欄に出す
@@ -11609,6 +11788,7 @@ work_snapshot = {
     "staff_csv": keep_blank_slot_caps(staff_df).to_csv(index=False),   # 枠ごとの上限の空欄は空欄のまま保存する
     "priority": {k: int(v) for k, v in shortage_priority.items()},
     "comments": {n: list(v) for n, v in imported_comments(year, month).items()},
+    "paper_received": paper_snapshot(year, month),   # 📄 紙で受け取った先生
     "comments_manual": manual_comment_names(year, month),   # ②で手入力したコメント（URLの取り込みで消さない）
     "alerts": {k: int(st.session_state.get(f"alert_{k}", v) or 0) for k, v in MATRIX_COUNT_ALERTS.items()},
     "alerts_gap_basis": "between",   # 当直の間隔は「あいだに空いた日数」（これがない古い保存は日付の差なので、読むときに1減らす）
